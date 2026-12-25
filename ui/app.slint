@@ -1,34 +1,49 @@
-// WalkieRust · MAREA (Beta 4.1) — Copyright (c) 2026 Dragon56YT.
+// WalkieRust · CABINA (Beta 4.2) — Copyright (c) 2026 Dragon56YT.
 // Prohibido uso comercial y retirar/alterar los créditos de autor (ver LICENSE).
 //
-// Arquitectura moderna de escritorio:
-// - Barra lateral izquierda fija (navegación + acceso rápido a salas + dock de usuario).
-// - Escenario principal abierto con elevación tonal (sin cajas anidadas ni bordes pesados).
-// - Dock flotante en píldora durante la llamada + drawer lateral de chat redimensionable.
-// - Ajustes en columna única editorial limpia (estilo Linear / macOS).
-// - Notificaciones toast compactas abajo a la derecha (máx. 2, nunca tapan la UI).
+// Estética "CABINA": consola de radio de estudio, cálida y analógica.
+// - Faceplate superior a modo de panel frontal de equipo: marca, display ámbar
+//   del código de amigo y lámpara EN AIRE.
+// - Raíl izquierdo de navegación con LED vivo, sección SALA, toasts apilados
+//   en su zona vacía (nunca sobre controles) y tarjeta de usuario.
+// - Pantalla de llamada como mesa de mezclas: una tira vertical (canal) por
+//   participante con VU de segmentos, fader de volumen y barra de calidad;
+//   tu propio canal lleva el medidor real del micro y el fader del umbral.
+// - Barra de transporte inferior (deck) durante la llamada + drawer de chat
+//   redimensionable.
+// - Ajustes en columna editorial con controles segmentados e interruptores
+//   tipo hardware.
 // 100 % compatible con renderer-software de Slint (0 GPU, ~1 MB WS minimizada).
+//
+// Nota de layout: dentro de HorizontalLayout los hijos de altura fija se
+// alinean ARRIBA y las "y:" se ignoran; para centrar se envuelve en
+// VerticalLayout { alignment: center } (patrón VC).
 
 import { ScrollView } from "std-widgets.slint";
 
 export global Theme {
-    out property <color> bg: #0A0C0F;
-    out property <color> rail: #101217;
-    out property <color> surface: #14171E;
-    out property <color> surface2: #1B1F29;
-    out property <color> hover: #212633;
-    out property <color> line: #1E232E;
-    out property <color> line2: #2B3242;
-    out property <color> text: #EDF1F7;
-    out property <color> dim: #8A94A6;
-    out property <color> muted: #586173;
-    out property <color> accent: #2CE58B;
-    out property <color> accent-soft: #2CE58B1C;
-    out property <color> accent-ink: #07130D;
-    out property <color> warn: #F5B546;
-    out property <color> warn-soft: #F5B5461F;
-    out property <color> bad: #FF5468;
-    out property <color> bad-soft: #FF546822;
+    out property <color> bg: #141210;
+    out property <color> panel: #1D1A16;
+    out property <color> panel-2: #242019;
+    out property <color> panel-3: #2A251D;
+    out property <color> raised: #2E2820;
+    out property <color> line: #352E24;
+    out property <color> line-2: #443A2C;
+    out property <color> inset: #0E0C09;
+    out property <color> text: #F4EEE2;
+    out property <color> dim: #BCAF97;
+    out property <color> muted: #9A8A70;
+    out property <color> accent: #FFB03A;
+    out property <color> accent-hi: #FFC566;
+    out property <color> accent-soft: #FFB03A1F;
+    out property <color> accent-ink: #231402;
+    out property <color> live: #45E07F;
+    out property <color> live-soft: #45E07F22;
+    out property <color> live-ink: #062412;
+    out property <color> warn: #FF7A45;
+    out property <color> warn-soft: #FF7A4522;
+    out property <color> bad: #FF5757;
+    out property <color> bad-soft: #FF575722;
 }
 
 export struct FriendRow {
@@ -82,30 +97,63 @@ export struct XferRow {
 
 // ---------- piezas base ----------
 
-component PillBtn inherits Rectangle {
+// Envolvente para centrar verticalmente un hijo de altura fija dentro de
+// un HorizontalLayout (los y: se ignoran dentro de los layouts).
+component VC inherits VerticalLayout {
+    alignment: center;
+}
+
+// LED de hardware: puntito iluminado o apagado con halo oscuro.
+component Led inherits Rectangle {
+    in property <color> c-on: Theme.accent;
+    in property <color> c-off: Theme.line-2;
+    in property <bool> lit: true;
+    in property <length> d: 8px;
+    in property <bool> halo: false;
+    width: root.halo ? root.d + 6px : root.d;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: #00000000;
+    if root.halo: Rectangle {
+        x: 3px; y: 3px;
+        width: root.d + 2px; height: root.d + 2px; border-radius: self.width / 2;
+        background: #00000088;
+    }
+    Rectangle {
+        x: root.halo ? 4px : 0px;
+        y: root.halo ? 4px : 0px;
+        width: root.d; height: root.d; border-radius: root.d / 2;
+        background: root.lit ? root.c-on : root.c-off;
+    }
+}
+
+// Botón principal estilo consola.
+component Btn inherits Rectangle {
     in property <string> text: "";
     in property <bool> primary: false;
     in property <bool> danger: false;
     in property <bool> active: false;
     in property <bool> ghost: false;
     in property <bool> small: false;
+    in property <bool> enabled: true;
     callback clicked();
     height: self.small ? 28px : 36px;
-    border-radius: self.height / 2;
+    border-radius: self.small ? 7px : 9px;
     background: self.danger
-        ? (ta.has-hover ? #FF6B7C : Theme.bad)
+        ? (ta.has-hover ? #FF6E6E : Theme.bad)
         : (self.primary
-            ? (ta.has-hover ? #45EC9B : Theme.accent)
+            ? (ta.has-hover ? Theme.accent-hi : Theme.accent)
             : (self.active
                 ? Theme.accent-soft
                 : (self.ghost
-                    ? (ta.has-hover ? Theme.surface2 : #00000000)
-                    : (ta.has-hover ? Theme.hover : Theme.surface2))));
-    border-width: (self.primary || self.danger || self.ghost) ? 0px : 1px;
-    border-color: self.active ? #2CE58B66 : Theme.line2;
-    animate background { duration: 100ms; }
+                    ? (ta.has-hover ? Theme.panel-3 : #00000000)
+                    : (ta.has-hover ? Theme.raised : Theme.panel-2))));
+    border-width: (self.primary || self.danger) ? 0px : 1px;
+    border-color: self.active ? #FFB03A66 : Theme.line-2;
+    animate background { duration: 90ms; }
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
     HorizontalLayout {
@@ -113,11 +161,13 @@ component PillBtn inherits Rectangle {
         padding-right: root.small ? 11px : 15px;
         Text {
             text: root.text;
-            color: root.danger
-                ? #FFFFFF
-                : (root.primary
-                    ? Theme.accent-ink
-                    : (root.active ? Theme.accent : Theme.text));
+            color: !root.enabled
+                ? Theme.muted
+                : (root.danger
+                    ? #FFFFFF
+                    : (root.primary
+                        ? Theme.accent-ink
+                        : (root.active ? Theme.accent : Theme.text)));
             font-size: root.small ? 11px : 12px;
             font-weight: 700;
             horizontal-alignment: center;
@@ -126,55 +176,15 @@ component PillBtn inherits Rectangle {
     }
 }
 
-component NavItem inherits Rectangle {
-    in property <string> label: "";
-    in property <string> badge: "";
-    in property <bool> selected: false;
-    in property <bool> live-dot: false;
-    callback clicked();
-    height: 36px;
-    border-radius: 9px;
-    background: self.selected ? Theme.surface2 : (ta.has-hover ? #151922 : #00000000);
-    animate background { duration: 90ms; }
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(); }
-    }
-    if root.selected: Rectangle {
-        x: 0px; y: 9px; width: 3px; height: 18px; border-radius: 2px;
-        background: Theme.accent;
-    }
-    HorizontalLayout {
-        padding-left: 12px; padding-right: 10px; spacing: 8px;
-        if root.live-dot: Rectangle {
-            width: 7px; height: 7px; border-radius: 3.5px; y: 14.5px;
-            background: Theme.accent;
-        }
-        Text {
-            text: root.label;
-            color: root.selected ? Theme.text : Theme.dim;
-            font-size: 13px;
-            font-weight: root.selected ? 700 : 500;
-            vertical-alignment: center;
-            horizontal-stretch: 1;
-        }
-        if root.badge != "": Rectangle {
-            height: 18px; min-width: 18px; border-radius: 9px; y: 9px;
-            background: Theme.accent-soft;
-            HorizontalLayout {
-                padding-left: 6px; padding-right: 6px;
-                Text { text: root.badge; color: Theme.accent; font-size: 10px; font-weight: 800; vertical-alignment: center; }
-            }
-        }
-    }
-}
-
+// Botón de icono cuadrado pequeño.
 component IconBtn inherits Rectangle {
     in property <string> text: "×";
     in property <color> tint: Theme.muted;
     callback clicked();
     width: 26px; height: 26px; border-radius: 7px;
-    background: ta.has-hover ? Theme.hover : #00000000;
+    background: ta.has-hover ? Theme.panel-3 : #00000000;
+    border-width: ta.has-hover ? 1px : 0px;
+    border-color: Theme.line-2;
     animate background { duration: 90ms; }
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
@@ -188,77 +198,168 @@ component IconBtn inherits Rectangle {
     }
 }
 
-component SwitchRow inherits Rectangle {
+// Navegación del raíl con notch de selección, LED vivo y badge.
+component NavBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <string> badge: "";
+    in property <bool> selected: false;
+    in property <bool> live: false;
+    callback clicked();
+    height: 38px;
+    border-radius: 9px;
+    background: self.selected ? Theme.panel-2 : (ta.has-hover ? Theme.panel-2 : #00000000);
+    animate background { duration: 90ms; }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0px; y: 10px; width: 3px; height: 18px; border-radius: 1.5px;
+        background: Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 13px; padding-right: 10px; spacing: 9px;
+        if root.live: VC { width: 8px; Led { d: 7px; width: 7px; height: 7px; c-on: Theme.live; lit: true; } }
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.text : Theme.dim;
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: TextOverflow.elide;
+        }
+        if root.badge != "": VC {
+            width: 18px;
+            Rectangle {
+                height: 18px; min-width: 18px; border-radius: 6px;
+                background: Theme.accent-soft;
+                border-width: 1px; border-color: #FFB03A55;
+                HorizontalLayout {
+                    padding-left: 5px; padding-right: 5px;
+                    Text { text: root.badge; color: Theme.accent; font-size: 10px; font-weight: 800; vertical-alignment: center; horizontal-alignment: center; }
+                }
+            }
+        }
+    }
+}
+
+// Interruptor físico.
+component ToggleRow inherits Rectangle {
     in property <string> title: "";
     in property <string> subtitle: "";
     in property <bool> checked: false;
     callback toggled();
-    height: self.subtitle == "" ? 42px : 52px;
+    height: self.subtitle == "" ? 44px : 54px;
     border-radius: 10px;
-    background: ta.has-hover ? #12151C : #00000000;
+    background: ta.has-hover ? Theme.panel-2 : #00000000;
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
         clicked => { root.toggled(); }
     }
     HorizontalLayout {
-        padding-left: 8px; padding-right: 8px; spacing: 14px;
+        padding-left: 10px; padding-right: 10px; spacing: 14px;
         VerticalLayout {
             horizontal-stretch: 1; alignment: center; spacing: 2px;
             Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 600; overflow: TextOverflow.elide; }
             if root.subtitle != "": Text { text: root.subtitle; color: Theme.muted; font-size: 11px; overflow: TextOverflow.elide; }
         }
-        Rectangle {
-            width: 38px; height: 22px; border-radius: 11px;
-            y: (parent.height - 22px) / 2;
-            background: root.checked ? Theme.accent : Theme.surface2;
-            border-width: 1px;
-            border-color: root.checked ? Theme.accent : Theme.line2;
-            animate background { duration: 120ms; }
+        VC {
+            width: 40px;
             Rectangle {
-                width: 16px; height: 16px; border-radius: 8px; y: 2px;
-                x: root.checked ? 19px : 2px;
-                background: root.checked ? Theme.accent-ink : Theme.dim;
-                animate x { duration: 120ms; }
+                width: 40px; height: 22px; border-radius: 8px;
+                background: root.checked ? Theme.live-soft : Theme.panel-3;
+                border-width: 1px;
+                border-color: root.checked ? Theme.live : Theme.line-2;
+                animate background { duration: 120ms; }
+                animate border-color { duration: 120ms; }
+                if root.checked: Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 14px; height: 14px; border-radius: 5px;
+                    background: root.checked ? Theme.live : Theme.dim;
+                    animate background { duration: 120ms; }
+                }
+                if !root.checked: Rectangle { horizontal-stretch: 1; }
             }
         }
     }
 }
 
-component CleanSlider inherits Rectangle {
+// Fader horizontal con gorra de fader y relleno coherente con el thumb.
+component HSlider inherits Rectangle {
     in-out property <float> value: 0;
     callback changed(float);
-    height: 20px;
-    Rectangle { y: 8px; height: 4px; border-radius: 2px; background: Theme.line2; }
+    height: 24px;
+    property <float> v: max(0.0, min(1.0, root.value));
+    Rectangle { y: 9px; height: 6px; border-radius: 3px; background: Theme.inset; border-width: 1px; border-color: Theme.line; }
     Rectangle {
-        y: 8px; height: 4px; border-radius: 2px; background: Theme.accent;
-        width: parent.width * max(0.0, min(1.0, root.value));
+        y: 9px; height: 6px; border-radius: 3px; background: Theme.accent;
+        width: (parent.width - 18px) * root.v + 9px;
     }
     Rectangle {
-        x: (parent.width - 12px) * max(0.0, min(1.0, root.value)); y: 4px;
-        width: 12px; height: 12px; border-radius: 6px;
-        background: Theme.text;
+        x: (parent.width - 18px) * root.v; y: 3px;
+        width: 18px; height: 18px; border-radius: 6px;
+        background: #4A4132;
+        border-width: 1px; border-color: Theme.line-2;
+        Rectangle { x: 5px; y: 8px; width: 8px; height: 2px; border-radius: 1px; background: #141210; }
     }
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
         moved => {
             if self.pressed {
-                root.value = max(0.0, min(1.0, (self.mouse-x - 6px) / (root.width - 12px)));
+                root.value = max(0.0, min(1.0, (self.mouse-x - 9px) / (root.width - 18px)));
                 root.changed(root.value);
             }
         }
         clicked => {
-            root.value = max(0.0, min(1.0, (self.mouse-x - 6px) / (root.width - 12px)));
+            root.value = max(0.0, min(1.0, (self.mouse-x - 9px) / (root.width - 18px)));
             root.changed(root.value);
         }
     }
 }
 
-component CleanInput inherits Rectangle {
+// Fader vertical (canal de mezclador).
+component VSlider inherits Rectangle {
+    in-out property <float> value: 0;
+    callback changed(float);
+    width: 26px;
+    property <float> v: max(0.0, min(1.0, root.value));
+    Rectangle { x: 10px; width: 6px; border-radius: 3px; background: Theme.inset; border-width: 1px; border-color: Theme.line; }
+    Rectangle {
+        x: 10px; width: 6px; border-radius: 3px; background: Theme.accent;
+        height: (parent.height - 12px) * root.v + 6px;
+        y: parent.height - self.height;
+    }
+    Rectangle {
+        y: (parent.height - 12px) * root.v;
+        x: 2px;
+        width: 22px; height: 12px; border-radius: 4px;
+        background: #4A4132;
+        border-width: 1px; border-color: Theme.line-2;
+        Rectangle { x: 8px; y: 5px; width: 6px; height: 2px; border-radius: 1px; background: #141210; }
+    }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        moved => {
+            if self.pressed {
+                root.value = max(0.0, min(1.0, 1.0 - (self.mouse-y - 6px) / (root.height - 12px)));
+                root.changed(root.value);
+            }
+        }
+        clicked => {
+            root.value = max(0.0, min(1.0, 1.0 - (self.mouse-y - 6px) / (root.height - 12px)));
+            root.changed(root.value);
+        }
+    }
+}
+
+// Campo de texto.
+component Field inherits Rectangle {
     in-out property <string> text: "";
     in property <string> placeholder: "";
     callback accepted(string);
     height: 36px; border-radius: 9px;
-    background: Theme.surface;
+    background: Theme.panel-2;
     border-width: 1px; border-color: ti.has-focus ? Theme.accent : Theme.line;
     animate border-color { duration: 100ms; }
     if root.text == "": Text {
@@ -271,18 +372,19 @@ component CleanInput inherits Rectangle {
         color: Theme.text; font-size: 12px;
         vertical-alignment: center;
         text <=> root.text;
-        selection-background-color: #2CE58B44;
+        selection-background-color: #FFB03A44;
         accepted => { root.accepted(root.text); }
     }
 }
 
-component CleanSelect inherits Rectangle {
+// Desplegable con popup propio.
+component Select inherits Rectangle {
     in property <[string]> options;
     in property <string> current: "…";
     callback picked(string);
     height: 36px; border-radius: 9px;
-    background: Theme.surface;
-    border-width: 1px; border-color: ta.has-hover ? Theme.line2 : Theme.line;
+    background: Theme.panel-2;
+    border-width: 1px; border-color: ta.has-hover ? Theme.line-2 : Theme.line;
     HorizontalLayout {
         padding-left: 12px; padding-right: 10px; spacing: 6px;
         Text {
@@ -290,21 +392,21 @@ component CleanSelect inherits Rectangle {
             text: root.current; overflow: TextOverflow.elide;
             horizontal-stretch: 1;
         }
-        Text { text: "▾"; color: Theme.dim; vertical-alignment: center; font-size: 11px; }
+        Text { text: "▾"; color: Theme.accent; vertical-alignment: center; font-size: 11px; }
     }
     ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { popup.show(); } }
     popup := PopupWindow {
         width: root.width;
         y: root.height + 4px;
         Rectangle {
-            background: Theme.surface2;
-            border-width: 1px; border-color: Theme.line2; border-radius: 10px;
+            background: Theme.panel-3;
+            border-width: 1px; border-color: Theme.line-2; border-radius: 10px;
             height: min(220px, max(40px, root.options.length * 32px + 4px));
             ScrollView {
                 VerticalLayout {
                     for o in root.options: Rectangle {
                         height: 32px;
-                        background: rta.has-hover ? Theme.hover : #00000000;
+                        background: rta.has-hover ? Theme.raised : #00000000;
                         rta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked(o); popup.close(); } }
                         Text {
                             x: 12px; width: parent.width - 24px; height: 100%;
@@ -318,47 +420,168 @@ component CleanSelect inherits Rectangle {
     }
 }
 
-component MeterBar inherits Rectangle {
+// Medidor horizontal de segmentos.
+component MeterH inherits Rectangle {
     in property <float> level: 0;
-    in property <color> fill-color: Theme.accent;
-    height: 4px; border-radius: 2px;
-    background: Theme.line2;
-    Rectangle {
-        height: parent.height; border-radius: 2px;
-        width: parent.width * max(0.0, min(1.0, root.level));
-        background: root.fill-color;
-    }
-}
-
-component VuBars inherits Rectangle {
-    in property <bool> active: false;
-    width: 18px; height: 16px;
+    height: 10px;
     HorizontalLayout {
-        spacing: 2px; alignment: center;
-        Rectangle { width: 3px; border-radius: 1.5px; height: root.active ? 9px : 3px; y: parent.height - self.height; background: root.active ? Theme.accent : Theme.line2; animate height { duration: 110ms; } }
-        Rectangle { width: 3px; border-radius: 1.5px; height: root.active ? 15px : 3px; y: parent.height - self.height; background: root.active ? Theme.accent : Theme.line2; animate height { duration: 90ms; } }
-        Rectangle { width: 3px; border-radius: 1.5px; height: root.active ? 11px : 3px; y: parent.height - self.height; background: root.active ? Theme.accent : Theme.line2; animate height { duration: 130ms; } }
-        Rectangle { width: 3px; border-radius: 1.5px; height: root.active ? 7px : 3px; y: parent.height - self.height; background: root.active ? Theme.accent : Theme.line2; animate height { duration: 100ms; } }
+        spacing: 2px;
+        for k in 14: Rectangle {
+            horizontal-stretch: 1; height: 8px; border-radius: 1px;
+            background: (root.level * 14 > k + 0.5)
+                ? (k >= 12 ? Theme.bad : (k >= 10 ? Theme.accent : Theme.live))
+                : #221D16;
+        }
     }
 }
 
-component CircleAvatar inherits Rectangle {
+// VU vertical de segmentos con nivel real (tu canal).
+component VuV inherits Rectangle {
+    in property <float> level: 0;
+    in property <bool> show-notch: false;
+    in property <float> notch: 0.4;
+    VerticalLayout {
+        spacing: 2px;
+        for k in 9: Rectangle {
+            horizontal-stretch: 1; vertical-stretch: 1;
+            border-radius: 1px;
+            background: (root.level * 9 > 8 - k + 0.4)
+                ? (8 - k >= 7 ? Theme.bad : (8 - k >= 5 ? Theme.accent : Theme.live))
+                : #221D16;
+        }
+    }
+    if root.show-notch: Rectangle {
+        x: 0px; width: parent.width; height: 2px; border-radius: 1px;
+        y: parent.height * (1.0 - max(0.0, min(1.0, root.notch)));
+        background: Theme.text;
+        opacity: 0.75;
+    }
+}
+
+// VU vertical encendido/apagado (canales de participantes).
+component VuOn inherits Rectangle {
+    in property <bool> active: false;
+    VerticalLayout {
+        spacing: 2px;
+        for k in 9: Rectangle {
+            horizontal-stretch: 1; vertical-stretch: 1;
+            border-radius: 1px;
+            background: root.active
+                ? (8 - k >= 7 ? Theme.accent : Theme.live)
+                : (8 - k == 0 ? Theme.live : #221D16);
+            opacity: root.active ? 1.0 : (8 - k == 0 ? 0.55 : 0.35);
+        }
+    }
+}
+
+// Avatar cuadrado estilo canal de consola con LED de habla y barra de calidad.
+component Avatar inherits Rectangle {
     in property <string> letter: "?";
     in property <bool> speaking: false;
+    in property <bool> sel: false;
     in property <length> sz: 40px;
-    width: root.sz; height: root.sz; border-radius: root.sz / 2;
-    background: root.speaking ? Theme.accent-soft : Theme.surface2;
-    border-width: root.speaking ? 2px : 0px;
-    border-color: Theme.accent;
-    animate background { duration: 120ms; }
-    animate border-width { duration: 100ms; }
+    in property <int> quality: -1;
+    width: root.sz; height: root.sz + (root.quality >= 0 ? 6px : 0px);
+    border-radius: root.sz * 0.22;
+    background: #00000000;
+    Rectangle {
+        y: 0px; width: root.sz; height: root.sz; border-radius: root.sz * 0.22;
+        background: root.speaking ? Theme.live-soft : (root.sel ? Theme.accent-soft : Theme.panel-3);
+        border-width: 1px;
+        border-color: root.speaking ? Theme.live : (root.sel ? #FFB03A88 : Theme.line-2);
+        animate background { duration: 110ms; }
+        Text {
+            width: 100%; height: 100%;
+            text: root.letter;
+            color: root.speaking ? Theme.live : (root.sel ? Theme.accent : Theme.dim);
+            font-size: root.sz * 0.38;
+            font-weight: 800;
+            horizontal-alignment: center; vertical-alignment: center;
+        }
+        Led {
+            x: parent.width - 14px; y: 4px;
+            d: 8px; width: 14px; height: 14px;
+            c-on: Theme.live;
+            halo: true;
+            lit: root.speaking;
+        }
+    }
+    if root.quality >= 0: Rectangle {
+        y: root.sz + 2px; width: root.sz;
+        height: 3px; border-radius: 1.5px;
+        background: root.quality == 0 ? Theme.live : (root.quality == 1 ? Theme.warn : Theme.bad);
+        opacity: root.quality == 0 ? 0.45 : 1.0;
+    }
+}
+
+// Control segmentado con LED y separadores.
+component Seg inherits Rectangle {
+    in property <[string]> opts;
+    in property <int> val: 0;
+    callback picked(int);
+    height: 32px; border-radius: 9px;
+    background: Theme.panel-2;
+    border-width: 1px; border-color: Theme.line-2;
+    HorizontalLayout {
+        padding-left: 3px; padding-right: 3px;
+        for o[i] in root.opts: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: root.val == i ? Theme.accent-soft : (sg.has-hover ? Theme.panel-3 : #00000000);
+            animate background { duration: 90ms; }
+            if i > 0: Rectangle { width: 1px; height: parent.height - 12px; y: 6px; background: Theme.line; }
+            sg := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.picked(i); }
+            }
+            HorizontalLayout {
+                padding-left: 6px; padding-right: 6px; spacing: 5px; alignment: center;
+                if root.val == i: Led { d: 5px; width: 5px; height: 5px; c-on: Theme.accent; lit: true; }
+                Text {
+                    text: o;
+                    color: root.val == i ? Theme.accent : Theme.dim;
+                    font-size: 11px; font-weight: root.val == i ? 700 : 500;
+                    vertical-alignment: center;
+                    overflow: TextOverflow.elide;
+                }
+            }
+        }
+    }
+}
+
+// Cabecera de sección de Ajustes (rack unit).
+component SecHead inherits Rectangle {
+    in property <string> label: "";
+    height: 16px;
+    HorizontalLayout {
+        spacing: 10px;
+        Text {
+            text: root.label;
+            color: Theme.accent; font-size: 10px; font-weight: 800;
+            font-family: "Consolas"; letter-spacing: 2px;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle { width: 100%; height: 1px; y: 7px; background: Theme.line; }
+        }
+    }
+}
+
+// Display monoespaciado ámbar sobre panel empotrado.
+component Disp inherits Rectangle {
+    in property <string> text: "";
+    in property <color> tint: Theme.accent;
+    height: 30px; border-radius: 7px;
+    background: Theme.inset;
+    border-width: 1px; border-color: Theme.line;
     Text {
-        width: 100%; height: 100%;
-        text: root.letter;
-        color: root.speaking ? Theme.accent : Theme.dim;
-        font-size: root.sz * 0.40;
-        font-weight: 800;
-        horizontal-alignment: center; vertical-alignment: center;
+        x: 10px; width: parent.width - 20px; height: 100%;
+        text: root.text;
+        color: root.tint; font-size: 11px; font-weight: 700;
+        font-family: "Consolas"; letter-spacing: 0.8px;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
     }
 }
 
@@ -366,10 +589,10 @@ component CircleAvatar inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: "WalkieRust";
-    preferred-width: 1060px;
-    preferred-height: 690px;
-    min-width: 800px;
-    min-height: 540px;
+    preferred-width: 1080px;
+    preferred-height: 700px;
+    min-width: 860px;
+    min-height: 560px;
     background: Theme.bg;
 
     // datos
@@ -534,626 +757,733 @@ export component MainWindow inherits Window {
     callback open-call-screen();
     callback dismiss-note(int);
 
-    // ========== ESTRUCTURA PRINCIPAL: BARRA LATERAL + ESCENARIO ==========
-    HorizontalLayout {
-        // ---- BARRA LATERAL IZQUIERDA (persistente) ----
+    // ========== ESTRUCTURA: FACEPLATE + RAÍL + ESCENARIO ==========
+    VerticalLayout {
+        // ---- FACEPLATE superior (panel frontal del equipo) ----
         Rectangle {
-            width: 224px;
-            background: Theme.rail;
-            VerticalLayout {
-                padding: 14px; spacing: 6px;
-                // marca limpia
+            height: 62px;
+            background: Theme.panel;
+            HorizontalLayout {
+                padding-left: 18px; padding-right: 20px; spacing: 12px;
+                // marca
                 HorizontalLayout {
-                    padding-left: 6px; padding-top: 4px; padding-bottom: 12px; spacing: 8px;
-                    Rectangle { width: 9px; height: 9px; border-radius: 4.5px; y: 5px; background: Theme.accent; }
-                    Text { text: "WalkieRust"; color: Theme.text; font-size: 15px; font-weight: 800; vertical-alignment: center; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Text { text: root.version; color: Theme.muted; font-size: 9px; font-family: "Consolas"; vertical-alignment: center; }
-                }
-
-                // navegación principal
-                NavItem { label: "Amigos"; selected: root.screen == 0 && !root.compact-mode; clicked => { root.compact-mode = false; root.screen = 0; } }
-                if root.in-call: NavItem {
-                    label: "En llamada";
-                    live-dot: true;
-                    badge: root.unread-chat > 0 ? ("" + root.unread-chat) : ("" + root.n-parts);
-                    selected: root.screen == 1 && !root.compact-mode;
-                    clicked => { root.compact-mode = false; root.open-call-screen(); }
-                }
-                NavItem { label: "Ajustes"; selected: root.screen == 2 && !root.compact-mode; clicked => { root.compact-mode = false; root.screen = 2; } }
-
-                Rectangle { height: 14px; }
-                Text { text: "SALAS"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1.4px; }
-                PillBtn { small: true; text: "+ Crear sala"; primary: !root.in-call; clicked => { root.create-room(); } }
-                PillBtn { small: true; text: "Pegar walkie://"; ghost: true; clicked => { root.paste-and-join(); } }
-                if root.room-awaiting: Rectangle {
-                    border-radius: 9px; background: Theme.warn-soft;
+                    width: 200px; spacing: 9px;
+                    VC { width: 9px; Led { d: 9px; width: 9px; height: 9px; c-on: Theme.accent; lit: true; } }
                     VerticalLayout {
-                        padding: 8px; spacing: 6px;
-                        Text { text: "Esperando entrada…"; color: Theme.warn; font-size: 11px; font-weight: 700; }
-                        PillBtn { small: true; text: "Cancelar"; clicked => { root.hangup(); } }
+                        alignment: center; spacing: 1px;
+                        Text { text: "WALKIERUST"; color: Theme.text; font-size: 14px; font-weight: 800; letter-spacing: 1.6px; }
+                        Text { text: root.version; color: Theme.muted; font-size: 9px; font-family: "Consolas"; }
                     }
                 }
-
-                Rectangle { vertical-stretch: 1; }
-
-                // mini tarjeta de tu estado / estado de red
-                if root.call-status != "" && !root.in-call: Text {
-                    text: root.call-status; color: Theme.muted; font-size: 10px; font-family: "Consolas";
-                    overflow: TextOverflow.elide;
+                VC { width: 1px; Rectangle { width: 1px; height: 30px; background: Theme.line; } }
+                // display del código propio
+                VerticalLayout {
+                    width: 320px; alignment: center; spacing: 3px;
+                    Text { text: "TU CÓDIGO"; color: Theme.muted; font-size: 8px; font-weight: 800; font-family: "Consolas"; letter-spacing: 2px; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Disp { horizontal-stretch: 1; text: root.my-code; }
+                        VC { width: 30px; IconBtn { text: "⧉"; tint: Theme.dim; width: 30px; height: 30px; border-radius: 7px; clicked => { root.copy-text(root.my-code); } } }
+                    }
                 }
-
-                // dock de usuario siempre visible abajo a la izquierda
-                Rectangle { height: 1px; background: Theme.line; }
-                Rectangle {
-                    height: 62px;
-                    VerticalLayout {
-                        padding-top: 8px; spacing: 6px;
+                Rectangle { horizontal-stretch: 1; }
+                // lámpara EN AIRE
+                if root.in-call: VC {
+                    width: 96px;
+                    Rectangle {
+                        height: 32px; border-radius: 9px;
+                        border-width: 1px;
+                        border-color: root.mic-muted ? Theme.line-2 : Theme.bad;
+                        background: !root.mic-muted && root.mic-level > root.threshold * root.threshold * 0.25 ? Theme.bad-soft : #00000000;
+                        animate background { duration: 120ms; }
                         HorizontalLayout {
-                            spacing: 8px;
-                            CircleAvatar { letter: root.my-name != "" ? "Y" : "?"; sz: 30px; speaking: root.in-call && !root.mic-muted && root.mic-level > 0.02; }
-                            VerticalLayout {
-                                horizontal-stretch: 1; alignment: center;
-                                Text { text: root.my-name != "" ? root.my-name : "Sin nombre"; color: Theme.text; font-size: 12px; font-weight: 700; overflow: TextOverflow.elide; }
-                                Text { text: root.dnd ? "No molestar" : (root.in-call ? "En sala" : "Disponible"); color: root.dnd ? Theme.warn : (root.in-call ? Theme.accent : Theme.muted); font-size: 10px; }
+                            padding-left: 10px; padding-right: 10px; spacing: 7px; alignment: center;
+                            Led { d: 8px; width: 8px; height: 8px; c-on: Theme.bad; lit: !root.mic-muted; }
+                            Text {
+                                text: root.mic-muted ? "MUTE" : "EN AIRE";
+                                color: root.mic-muted ? Theme.muted : Theme.bad;
+                                font-size: 10px; font-weight: 800; font-family: "Consolas"; letter-spacing: 1.5px;
                             }
-                            IconBtn { text: "⧉"; tint: Theme.dim; clicked => { root.copy-text(root.my-code); } }
                         }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            PillBtn {
-                                small: true; horizontal-stretch: 1;
-                                text: root.mic-muted ? "MIC OFF" : "MIC";
-                                danger: root.mic-muted; active: !root.mic-muted;
-                                clicked => { root.toggle-mute(); }
-                            }
-                            PillBtn {
-                                small: true; horizontal-stretch: 1;
-                                text: root.deafened ? "SORDO" : "OÍR";
-                                danger: root.deafened; ghost: !root.deafened;
-                                clicked => { root.toggle-deafen(); }
-                            }
-                            PillBtn {
-                                small: true;
-                                text: "DND";
-                                active: root.dnd; ghost: !root.dnd;
-                                clicked => { root.toggle-dnd(); }
-                            }
+                    }
+                }
+                // estado de red
+                if root.call-status != "": VC {
+                    width: 230px;
+                    HorizontalLayout {
+                        spacing: 7px; alignment: center;
+                        Led { d: 8px; width: 8px; height: 8px; c-on: Theme.warn; lit: true; }
+                        Text {
+                            text: root.call-status; color: Theme.muted; font-size: 10px; font-family: "Consolas";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1; overflow: TextOverflow.elide;
                         }
                     }
                 }
             }
         }
-        Rectangle { width: 1px; background: Theme.line; }
+        Rectangle { height: 1px; background: Theme.line; }
 
-        // ---- ESCENARIO PRINCIPAL ----
-        Rectangle {
-            horizontal-stretch: 1;
-            background: Theme.bg;
+        HorizontalLayout {
+            // ---- RAÍL IZQUIERDO ----
+            Rectangle {
+                width: 236px;
+                background: Theme.panel;
+                VerticalLayout {
+                    padding: 14px; spacing: 5px;
+                    NavBtn {
+                        label: "Amigos";
+                        selected: root.screen == 0 && !root.compact-mode;
+                        clicked => { root.compact-mode = false; root.screen = 0; }
+                    }
+                    if root.in-call: NavBtn {
+                        label: "En llamada";
+                        live: true;
+                        badge: root.unread-chat > 0 ? ("" + root.unread-chat) : ("" + root.n-parts);
+                        selected: root.screen == 1 && !root.compact-mode;
+                        clicked => { root.compact-mode = false; root.open-call-screen(); }
+                    }
+                    NavBtn {
+                        label: "Ajustes";
+                        selected: root.screen == 2 && !root.compact-mode;
+                        clicked => { root.compact-mode = false; root.screen = 2; }
+                    }
 
-            // ---- MODO COMPACTO ----
-            if root.in-call && root.compact-mode: VerticalLayout {
-                alignment: center; padding: 32px; spacing: 14px;
-                Rectangle {
-                    max-width: 620px; height: 82px; border-radius: 41px;
-                    background: Theme.surface;
-                    border-width: 1px; border-color: Theme.line2;
-                    HorizontalLayout {
-                        padding-left: 22px; padding-right: 16px; spacing: 12px;
-                        Rectangle { width: 8px; height: 8px; border-radius: 4px; y: 37px; background: Theme.accent; }
+                    Rectangle { height: 14px; }
+                    Text { text: "SALA"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1.8px; }
+                    Btn { small: true; text: "+ Crear sala"; primary: !root.in-call; clicked => { root.create-room(); } }
+                    Btn { small: true; text: "Pegar walkie://"; ghost: true; clicked => { root.paste-and-join(); } }
+                    if root.room-awaiting: Rectangle {
+                        height: 64px; border-radius: 10px;
+                        background: Theme.warn-soft; border-width: 1px; border-color: #FF7A4555;
                         VerticalLayout {
-                            alignment: center;
-                            Text { text: root.room-active ? "Sala activa" : "Llamada activa"; color: Theme.text; font-size: 14px; font-weight: 800; }
-                            Text { text: root.n-parts + " personas · " + root.duration; color: Theme.dim; font-size: 11px; font-family: "Consolas"; }
-                        }
-                        Rectangle { horizontal-stretch: 1; }
-                        PillBtn { text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; clicked => { root.toggle-mute(); } }
-                        PillBtn { text: root.deafened ? "SORDO" : "OÍR"; danger: root.deafened; clicked => { root.toggle-deafen(); } }
-                        PillBtn { text: "EXPANDIR"; clicked => { root.compact-mode = false; } }
-                        PillBtn { text: "COLGAR"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } }
-                    }
-                }
-            }
-
-            // ========== PANTALLA 0: AMIGOS ==========
-            if !(root.in-call && root.compact-mode) && root.screen == 0: VerticalLayout {
-                padding-left: 28px; padding-right: 28px; padding-top: 24px; padding-bottom: 18px; spacing: 16px;
-                // cabecera limpia
-                HorizontalLayout {
-                    spacing: 10px;
-                    VerticalLayout {
-                        spacing: 2px;
-                        Text { text: "Amigos"; color: Theme.text; font-size: 24px; font-weight: 800; }
-                        Text { text: root.show-tooltips ? "Llama en 1 clic o marca varios para una llamada en grupo." : ""; color: Theme.muted; font-size: 12px; }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    PillBtn {
-                        small: true;
-                        text: root.add-panel-open ? "Cerrar" : "+ Añadir amigo";
-                        active: root.add-panel-open;
-                        clicked => { root.add-panel-open = !root.add-panel-open; }
-                    }
-                    PillBtn { small: true; text: "Llamar selección"; primary: true; clicked => { root.call-selection(); } }
-                }
-
-                // barra desplegable de añadir amigo / unirse por código
-                if root.add-panel-open: Rectangle {
-                    border-radius: 12px; background: Theme.surface;
-                    VerticalLayout {
-                        padding: 14px; spacing: 10px;
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CleanInput { horizontal-stretch: 2; placeholder: "Código de amigo (EndpointId)"; text <=> root.add-code-text; }
-                            CleanInput { horizontal-stretch: 1; placeholder: "Nombre"; text <=> root.add-name-text; }
-                            PillBtn { text: "Añadir"; primary: true; clicked => { root.add-friend(root.add-code-text, root.add-name-text); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CleanInput { horizontal-stretch: 1; placeholder: "O pega un enlace walkie:// para entrar a una sala…"; text <=> root.join-room-text; accepted(t) => { root.join-room(t); root.join-room-text = ""; } }
-                            PillBtn { small: true; text: "Entrar"; clicked => { root.join-room(root.join-room-text); root.join-room-text = ""; } }
+                            padding: 8px; spacing: 6px;
+                            Text { text: root.room-awaiting-text != "" ? root.room-awaiting-text : "Esperando entrada…"; color: Theme.warn; font-size: 11px; font-weight: 700; wrap: word-wrap; overflow: TextOverflow.elide; }
+                            Btn { small: true; text: "Cancelar"; ghost: true; clicked => { root.hangup(); } }
                         }
                     }
-                }
 
-                // chips de grupos rápidos
-                if root.groups.length > 0 || root.friends.length > 1: HorizontalLayout {
-                    spacing: 6px;
-                    for g in root.groups: Rectangle {
-                        height: 30px; border-radius: 15px;
-                        background: Theme.surface;
-                        HorizontalLayout {
-                            padding-left: 12px; padding-right: 4px; spacing: 6px;
-                            TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.call-group(g.name); } }
-                            Text { text: g.name + " · " + g.count; color: Theme.text; font-size: 11px; font-weight: 700; vertical-alignment: center; }
-                            IconBtn { text: "×"; width: 22px; height: 22px; clicked => { root.delete-group(g.name); } }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.friends.length > 1: CleanInput { width: 150px; height: 30px; placeholder: "Nuevo grupo…"; text <=> root.group-name; accepted(n) => { root.create-group(n); root.group-name = ""; } }
-                    if root.friends.length > 1: PillBtn { small: true; text: "Guardar grupo"; ghost: true; clicked => { root.create-group(root.group-name); root.group-name = ""; } }
-                }
+                    Rectangle { vertical-stretch: 1; }
 
-                // lista limpia de amigos
-                ScrollView {
-                    vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 4px;
-                        for f[i] in root.friends: Rectangle {
-                            height: 60px; border-radius: 12px;
-                            background: f.selected ? Theme.accent-soft : (row.has-hover ? Theme.surface : #00000000);
-                            animate background { duration: 90ms; }
-                            row := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => { root.select-friend(i); }
-                                double-clicked => {
-                                    root.rename-old = f.name;
-                                    root.rename-new = f.name;
-                                    root.rename-open = true;
+                    // tarjeta de usuario (dock)
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Rectangle {
+                        height: 96px;
+                        VerticalLayout {
+                            padding-top: 10px; spacing: 7px;
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Avatar { letter: root.my-name != "" ? "YO" : "?"; sz: 36px; speaking: root.in-call && !root.mic-muted && root.mic-level > 0.02; }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                    Text { text: root.my-name != "" ? root.my-name : "Sin nombre"; color: Theme.text; font-size: 12px; font-weight: 700; overflow: TextOverflow.elide; }
+                                    Text {
+                                        text: root.dnd ? "No molestar" : (root.in-call ? "En sala" : "Disponible");
+                                        color: root.dnd ? Theme.warn : (root.in-call ? Theme.live : Theme.muted);
+                                        font-size: 10px;
+                                    }
                                 }
                             }
                             HorizontalLayout {
-                                padding-left: 12px; padding-right: 10px; spacing: 12px;
-                                CircleAvatar { letter: f.initial; sz: 38px; speaking: f.selected; y: 11px; }
-                                VerticalLayout {
-                                    horizontal-stretch: 1; alignment: center; spacing: 2px;
-                                    Text { text: f.name; color: Theme.text; font-size: 14px; font-weight: 700; overflow: TextOverflow.elide; }
-                                    Text { text: f.code; color: Theme.muted; font-size: 11px; font-family: "Consolas"; }
+                                spacing: 4px;
+                                Btn {
+                                    small: true; horizontal-stretch: 1;
+                                    text: root.mic-muted ? "MIC OFF" : "MIC";
+                                    danger: root.mic-muted; active: !root.mic-muted;
+                                    clicked => { root.toggle-mute(); }
                                 }
-                                PillBtn { small: true; text: "Llamar"; primary: row.has-hover; clicked => { root.call-friend(f.name); } }
-                                Rectangle {
-                                    width: 18px; height: 18px; border-radius: 5px; y: 21px;
-                                    border-width: 1px;
-                                    border-color: f.selected ? Theme.accent : Theme.line2;
-                                    background: f.selected ? Theme.accent : #00000000;
-                                    if f.selected: Text { width: 100%; height: 100%; text: "✓"; color: Theme.accent-ink; font-size: 11px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
+                                Btn {
+                                    small: true; horizontal-stretch: 1;
+                                    text: root.deafened ? "SORDO" : "OÍR";
+                                    danger: root.deafened; ghost: !root.deafened;
+                                    clicked => { root.toggle-deafen(); }
                                 }
-                                IconBtn { text: "×"; clicked => { root.remove-friend(f.name); } }
-                            }
-                        }
-                        if root.friends.length == 0: Rectangle {
-                            height: 200px;
-                            VerticalLayout {
-                                alignment: center; spacing: 10px;
-                                Text { text: "Todo listo para hablar"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-alignment: center; }
-                                Text { text: "Crea una sala instantánea desde la izquierda o añade a un amigo con su código."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
-                                HorizontalLayout {
-                                    alignment: center; spacing: 8px;
-                                    PillBtn { text: "+ Añadir amigo"; clicked => { root.add-panel-open = true; } }
-                                    PillBtn { text: "Crear sala"; primary: true; clicked => { root.create-room(); } }
+                                Btn {
+                                    small: true; horizontal-stretch: 1;
+                                    text: "DND";
+                                    active: root.dnd; ghost: !root.dnd;
+                                    clicked => { root.toggle-dnd(); }
                                 }
                             }
                         }
                     }
                 }
             }
+            Rectangle { width: 1px; background: Theme.line; }
 
-            // ========== PANTALLA 1: ESCENARIO DE LLAMADA ==========
-            if !(root.in-call && root.compact-mode) && root.screen == 1: HorizontalLayout {
-                // escenario central
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    padding: 20px; spacing: 14px;
+            // ---- ESCENARIO PRINCIPAL ----
+            Rectangle {
+                horizontal-stretch: 1;
+                background: Theme.bg;
 
-                    // cabecera ambiental (sin caja)
+                // ==== MODO COMPACTO (mini-deck flotante) ====
+                if root.in-call && root.compact-mode: VerticalLayout {
+                    alignment: center; padding: 32px; spacing: 14px;
+                    Rectangle {
+                        max-width: 640px; height: 64px; border-radius: 16px;
+                        background: Theme.panel;
+                        border-width: 1px; border-color: Theme.line-2;
+                        HorizontalLayout {
+                            padding-left: 18px; padding-right: 12px; spacing: 12px;
+                            VC { width: 9px; Led { d: 9px; width: 9px; height: 9px; c-on: Theme.live; lit: true; } }
+                            VerticalLayout {
+                                alignment: center; spacing: 2px;
+                                Text { text: root.room-active ? "Sala activa" : "Llamada activa"; color: Theme.text; font-size: 14px; font-weight: 800; }
+                                Text { text: root.n-parts + " personas · " + root.duration; color: Theme.dim; font-size: 10px; font-family: "Consolas"; }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            VC { Btn { text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; active: !root.mic-muted; clicked => { root.toggle-mute(); } } }
+                            VC { Btn { text: root.deafened ? "SORDO" : "OÍR"; danger: root.deafened; ghost: !root.deafened; clicked => { root.toggle-deafen(); } } }
+                            VC { Btn { text: "EXPANDIR"; ghost: true; clicked => { root.compact-mode = false; } } }
+                            VC { Btn { text: "COLGAR"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } } }
+                        }
+                    }
+                }
+
+                // ==== PANTALLA 0: AMIGOS ====
+                if !(root.in-call && root.compact-mode) && root.screen == 0: VerticalLayout {
+                    padding-left: 28px; padding-right: 28px; padding-top: 24px; padding-bottom: 18px; spacing: 14px;
                     HorizontalLayout {
                         spacing: 10px;
                         VerticalLayout {
-                            spacing: 2px;
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: root.room-active ? "Sala de voz" : "Llamada"; color: Theme.text; font-size: 20px; font-weight: 800; }
-                                if root.room-is-host: Text { text: "HOST"; color: Theme.accent; font-size: 10px; font-weight: 800; font-family: "Consolas"; vertical-alignment: center; }
-                            }
-                            Text { text: (root.duration != "" ? (root.duration + " · ") : "") + root.n-parts + " en llamada · E2E directo · Opus 48 kHz"; color: Theme.muted; font-size: 11px; font-family: "Consolas"; }
+                            spacing: 3px;
+                            Text { text: "Amigos"; color: Theme.text; font-size: 24px; font-weight: 800; }
+                            if root.show-tooltips: Text { text: "Llama en 1 clic o marca varios para una llamada en grupo."; color: Theme.muted; font-size: 12px; }
                         }
                         Rectangle { horizontal-stretch: 1; }
-                        if root.room-active: PillBtn { small: true; text: root.room-info-open ? "Ocultar info" : "Info sala"; active: root.room-info-open; clicked => { root.room-info-open = !root.room-info-open; } }
-                        PillBtn {
-                            small: true;
-                            text: root.chat-open ? "Ocultar chat" : (root.unread-chat > 0 ? ("Chat · " + root.unread-chat) : "Chat");
-                            active: !root.chat-open && root.unread-chat > 0;
-                            clicked => {
-                                root.chat-open = !root.chat-open;
-                                if root.chat-open { root.unread-chat = 0; }
-                                root.save-chat-prefs(root.chat-open, root.chat-width / 1px);
-                            }
-                        }
+                        VC { Btn { small: true; text: root.add-panel-open ? "Cerrar" : "+ Añadir amigo"; active: root.add-panel-open; clicked => { root.add-panel-open = !root.add-panel-open; } } }
+                        VC { Btn { small: true; text: "Llamar selección"; primary: true; enabled: root.friends.length > 0; clicked => { root.call-selection(); } } }
                     }
 
-                    // aviso ensordecido
-                    if root.deafened: Rectangle {
-                        height: 30px; border-radius: 15px; background: Theme.bad-soft;
-                        Text { width: 100%; height: 100%; text: "Estás ensordecido — pulsa OÍR abajo para volver a escuchar"; color: Theme.bad; font-size: 11px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                    }
-
-                    // info sala desplegable
-                    if root.room-active && root.room-info-open: Rectangle {
-                        border-radius: 12px; background: Theme.surface;
+                    if root.add-panel-open: Rectangle {
+                        border-radius: 12px; background: Theme.panel-2;
+                        border-width: 1px; border-color: Theme.line;
                         VerticalLayout {
-                            padding: 12px; spacing: 8px;
+                            padding: 14px; spacing: 10px;
                             HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: (root.room-locked ? "Sala bloqueada" : "Sala abierta") + " · Cifrado E2E (iroh)"; color: Theme.accent; font-size: 12px; font-weight: 700; vertical-alignment: center; }
-                                Rectangle { horizontal-stretch: 1; }
-                                if root.room-is-host: PillBtn { small: true; text: "Copiar ticket"; primary: true; clicked => { root.copy-text(root.room-code); } }
-                                if root.room-is-host: PillBtn { small: true; text: "Regenerar"; clicked => { root.regen-room-code(); } }
-                                if root.room-is-host: PillBtn { small: true; text: root.room-locked ? "Abrir" : "Bloquear"; active: root.room-locked; clicked => { root.toggle-room-lock(); } }
+                                spacing: 8px;
+                                Field { horizontal-stretch: 2; placeholder: "Código de amigo (EndpointId)"; text <=> root.add-code-text; }
+                                Field { horizontal-stretch: 1; placeholder: "Nombre"; text <=> root.add-name-text; }
+                                VC { Btn { text: "Añadir"; primary: true; clicked => { root.add-friend(root.add-code-text, root.add-name-text); } } }
                             }
-                            if root.room-is-host: Text { text: root.room-code; color: Theme.muted; font-size: 10px; font-family: "Consolas"; wrap: char-wrap; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Field { horizontal-stretch: 1; placeholder: "O pega un enlace walkie:// para entrar a una sala…"; text <=> root.join-room-text; accepted(t) => { root.join-room(t); root.join-room-text = ""; } }
+                                VC { Btn { small: true; text: "Entrar"; clicked => { root.join-room(root.join-room-text); root.join-room-text = ""; } } }
+                            }
                         }
                     }
 
-                    // peticiones de sala / amigo
-                    for req in root.room-reqs: Rectangle {
-                        height: 38px; border-radius: 10px; background: Theme.warn-soft;
-                        HorizontalLayout {
-                            padding-left: 12px; padding-right: 8px; spacing: 8px;
-                            Text { text: req.name + " pide entrar a la sala"; color: Theme.warn; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                            PillBtn { small: true; text: "Aceptar"; primary: true; clicked => { root.approve-room-req(req.id); } }
-                            PillBtn { small: true; text: "Rechazar"; ghost: true; clicked => { root.reject-room-req(req.id); } }
+                    // presets de grupo (memorias)
+                    if root.groups.length > 0 || root.friends.length > 1: HorizontalLayout {
+                        spacing: 6px;
+                        for g in root.groups: Rectangle {
+                            height: 32px; border-radius: 9px;
+                            background: Theme.panel-2;
+                            border-width: 1px; border-color: Theme.line-2;
+                            HorizontalLayout {
+                                padding-left: 9px; padding-right: 3px; spacing: 7px;
+                                VC { width: 6px; Led { d: 6px; width: 6px; height: 6px; c-on: Theme.accent; lit: true; } }
+                                TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.call-group(g.name); } }
+                                Text { text: g.name + " · " + g.count; color: Theme.text; font-size: 11px; font-weight: 700; vertical-alignment: center; }
+                                VC { width: 22px; IconBtn { text: "×"; width: 22px; height: 22px; tint: Theme.muted; clicked => { root.delete-group(g.name); } } }
+                            }
                         }
-                    }
-                    for freq in root.friend-reqs: Rectangle {
-                        height: 38px; border-radius: 10px; background: Theme.accent-soft;
-                        HorizontalLayout {
-                            padding-left: 12px; padding-right: 8px; spacing: 8px;
-                            Text { text: freq.name + " quiere ser tu amigo"; color: Theme.accent; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
-                            PillBtn { small: true; text: "Añadir"; primary: true; clicked => { root.accept-friend-req(freq.id); } }
-                            PillBtn { small: true; text: "Ignorar"; ghost: true; clicked => { root.decline-friend-req(freq.id); } }
-                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.friends.length > 1: VC { Field { width: 160px; height: 32px; placeholder: "Nuevo grupo…"; text <=> root.group-name; accepted(n) => { root.create-group(n); root.group-name = ""; } } }
+                        if root.friends.length > 1: VC { Btn { small: true; text: "Guardar grupo"; ghost: true; enabled: root.group-name != ""; clicked => { root.create-group(root.group-name); root.group-name = ""; } } }
                     }
 
-                    // escenario de tarjetas de participantes (grandes, limpias, sin aspecto tabla)
-                    ScrollView {
+                    // lista de amigos
+                    amigos-sv := ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
-                            spacing: 10px;
-                            for p in root.parts: Rectangle {
-                                height: 104px; border-radius: 16px;
-                                background: p.speaking ? #131E19 : Theme.surface;
-                                border-width: 1px;
-                                border-color: p.speaking ? Theme.accent : (p.reconnecting ? Theme.warn : #00000000);
-                                animate background { duration: 120ms; }
-                                animate border-color { duration: 120ms; }
+                            width: amigos-sv.width - 6px;
+                            spacing: 4px;
+                            for f[i] in root.friends: Rectangle {
+                                height: 62px; border-radius: 12px;
+                                background: f.selected ? Theme.accent-soft : (row.has-hover ? Theme.panel-2 : #00000000);
+                                animate background { duration: 90ms; }
+                                if f.selected: Rectangle { x: 4px; y: 22px; width: 3px; height: 18px; border-radius: 1.5px; background: Theme.accent; }
+                                row := TouchArea {
+                                    mouse-cursor: MouseCursor.pointer;
+                                    clicked => { root.select-friend(i); }
+                                    double-clicked => {
+                                        root.rename-old = f.name;
+                                        root.rename-new = f.name;
+                                        root.rename-open = true;
+                                    }
+                                }
                                 HorizontalLayout {
-                                    padding: 18px; spacing: 16px;
-                                    CircleAvatar { letter: p.initial; sz: 58px; speaking: p.speaking && !p.muted; y: 5px; }
+                                    padding-left: 16px; padding-right: 10px; spacing: 12px;
+                                    VC { width: 40px; Avatar { letter: f.initial; sz: 40px; sel: f.selected; } }
                                     VerticalLayout {
-                                        horizontal-stretch: 1; alignment: center; spacing: 5px;
-                                        HorizontalLayout {
-                                            spacing: 8px;
-                                            Text { text: p.name; color: Theme.text; font-size: 16px; font-weight: 800; overflow: TextOverflow.elide; }
-                                            Rectangle {
-                                                width: 7px; height: 7px; border-radius: 3.5px; y: 7px;
-                                                background: p.reconnecting ? Theme.warn : (p.quality == 0 ? Theme.accent : (p.quality == 1 ? Theme.warn : Theme.bad));
-                                            }
-                                            if !p.is-friend: Text { text: "invitado"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            VuBars { active: p.speaking && !p.muted; }
-                                        }
-                                        Text { text: p.reconnecting ? "reconectando…" : p.info; color: p.reconnecting ? Theme.warn : Theme.muted; font-size: 10px; font-family: "Consolas"; overflow: TextOverflow.elide; }
-                                        HorizontalLayout {
-                                            spacing: 10px;
-                                            CleanSlider { horizontal-stretch: 1; value: p.vol / 2; changed(v) => { root.set-friend-volume(p.key, v * 2); } }
-                                            Text { text: p.vol-txt; color: p.muted ? Theme.muted : Theme.dim; font-size: 10px; font-family: "Consolas"; vertical-alignment: center; width: 42px; }
+                                        horizontal-stretch: 1; alignment: center; spacing: 2px;
+                                        Text { text: f.name; color: Theme.text; font-size: 14px; font-weight: 700; overflow: TextOverflow.elide; }
+                                        Text { text: f.code; color: Theme.muted; font-size: 11px; font-family: "Consolas"; letter-spacing: 0.5px; }
+                                    }
+                                    VC { Btn { small: true; text: "Llamar"; primary: row.has-hover; clicked => { root.call-friend(f.name); } } }
+                                    VC {
+                                        width: 18px;
+                                        Rectangle {
+                                            width: 18px; height: 18px; border-radius: 6px;
+                                            border-width: 1px;
+                                            border-color: f.selected ? Theme.accent : Theme.line-2;
+                                            background: f.selected ? Theme.accent : #00000000;
+                                            if f.selected: Text { width: 100%; height: 100%; text: "✓"; color: Theme.accent-ink; font-size: 11px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
                                         }
                                     }
-                                    VerticalLayout {
-                                        alignment: center; spacing: 6px;
-                                        PillBtn { small: true; text: p.muted ? "Muteado" : "Escuchar"; active: !p.muted; ghost: p.muted; clicked => { root.toggle-friend-mute(p.key); } }
-                                        HorizontalLayout {
-                                            spacing: 4px;
-                                            if !p.is-friend: PillBtn { small: true; text: "+Amigo"; ghost: true; clicked => { root.send-friend-req(p.key); } }
-                                            if root.room-is-host: PillBtn { small: true; text: "Host"; ghost: true; clicked => { root.transfer-host(p.key); } }
-                                            if root.room-is-host: IconBtn { text: "×"; tint: Theme.bad; clicked => { root.kick-peer(p.key); } }
-                                        }
-                                    }
+                                    VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.remove-friend(f.name); } } }
                                 }
                             }
-                            if root.parts.length == 0: Rectangle {
-                                height: 220px;
+                            if root.friends.length == 0: Rectangle {
+                                vertical-stretch: 1;
                                 VerticalLayout {
-                                    alignment: center; spacing: 8px;
-                                    Text { text: root.room-active ? "Esperando invitados en tu sala" : "Conectando…"; color: Theme.text; font-size: 17px; font-weight: 800; horizontal-alignment: center; }
-                                    Text { text: root.room-active ? "Tu enlace walkie:// ya está copiado. Pásaselo a quien quieras." : "Estableciendo canal cifrado punto a punto."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                                    alignment: center; spacing: 10px;
+                                    HorizontalLayout {
+                                        alignment: center; spacing: 8px;
+                                        VC { width: 10px; Led { d: 10px; width: 10px; height: 10px; c-on: Theme.live; lit: true; } }
+                                        Text { text: "Todo listo para hablar"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-alignment: center; }
+                                    }
+                                    Text { text: "Crea una sala instantánea desde la izquierda o añade a un amigo con su código."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; }
+                                    HorizontalLayout {
+                                        alignment: center; spacing: 8px; padding-top: 6px;
+                                        Btn { text: "+ Añadir amigo"; clicked => { root.add-panel-open = true; } }
+                                        Btn { text: "Crear sala"; primary: true; clicked => { root.create-room(); } }
+                                    }
                                 }
-                            }
-                        }
-                    }
-
-                    // dock flotante inferior centrado en píldora
-                    HorizontalLayout {
-                        alignment: center;
-                        Rectangle {
-                            height: 54px; border-radius: 27px;
-                            background: Theme.surface;
-                            border-width: 1px; border-color: Theme.line2;
-                            HorizontalLayout {
-                                padding-left: 10px; padding-right: 10px; spacing: 6px;
-                                PillBtn { text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; active: !root.mic-muted; clicked => { root.toggle-mute(); } }
-                                PillBtn { text: root.deafened ? "SORDO" : "OÍR"; danger: root.deafened; ghost: !root.deafened; clicked => { root.toggle-deafen(); } }
-                                pttb := Rectangle {
-                                    width: 82px; height: 36px; border-radius: 18px; y: 9px;
-                                    background: (root.mic-mode == 2 && root.ptt-active) ? Theme.accent : Theme.surface2;
-                                    property <bool> held: ptta.pressed;
-                                    changed held => { if self.held { root.ptt-down(); } else { root.ptt-up(); } }
-                                    ptta := TouchArea { mouse-cursor: MouseCursor.pointer; }
-                                    Text { width: 100%; height: 100%; text: "PTT"; color: (root.mic-mode == 2 && root.ptt-active) ? Theme.accent-ink : Theme.dim; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
-                                }
-                                PillBtn { small: true; text: root.all-muted ? "Oír todos" : "Sil. todos"; active: root.all-muted; ghost: !root.all-muted; clicked => { root.toggle-mute-all(); } }
-                                PillBtn { small: true; text: "Compacto"; ghost: true; clicked => { root.compact-mode = true; } }
-                                PillBtn { text: "Colgar"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } }
                             }
                         }
                     }
                 }
 
-                // divisoria arrastrable
-                if root.chat-open: Rectangle {
-                    width: 6px;
-                    background: split-ta.has-hover || split-ta.pressed ? Theme.accent : Theme.line;
-                    split-ta := TouchArea {
-                        mouse-cursor: MouseCursor.col-resize;
-                        moved => {
-                            if self.pressed {
-                                root.chat-width = max(230px, min(460px, root.chat-width - self.mouse-x));
-                            }
-                        }
-                        pointer-event(ev) => {
-                            if ev.kind == PointerEventKind.up {
-                                root.save-chat-prefs(root.chat-open, root.chat-width / 1px);
-                            }
-                        }
-                    }
-                }
-
-                // drawer de chat lateral
-                if root.chat-open: Rectangle {
-                    width: root.chat-width;
-                    background: Theme.rail;
+                // ==== PANTALLA 1: MESA DE MEZCLAS DE LA LLAMADA ====
+                if !(root.in-call && root.compact-mode) && root.screen == 1: HorizontalLayout {
+                    // escenario central
                     VerticalLayout {
-                        padding: 16px; spacing: 10px;
+                        horizontal-stretch: 1;
+                        padding: 20px; spacing: 12px;
+
                         HorizontalLayout {
-                            Text { text: "Chat efímero"; color: Theme.text; font-size: 13px; font-weight: 800; }
+                            spacing: 10px;
+                            VerticalLayout {
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: root.room-active ? "Sala de voz" : "Llamada"; color: Theme.text; font-size: 20px; font-weight: 800; }
+                                    VC { Rectangle {
+                                        height: 18px; border-radius: 5px;
+                                        background: Theme.accent-soft; border-width: 1px; border-color: #FFB03A55;
+                                        HorizontalLayout {
+                                            padding-left: 6px; padding-right: 6px;
+                                            Text { text: "HOST"; color: Theme.accent; font-size: 9px; font-weight: 800; font-family: "Consolas"; vertical-alignment: center; letter-spacing: 1px; }
+                                        }
+                                    } }
+                                }
+                                Text {
+                                    text: (root.duration != "" ? (root.duration + " · ") : "") + root.n-parts + " en llamada · E2E directo · Opus 48 kHz";
+                                    color: Theme.muted; font-size: 11px; font-family: "Consolas";
+                                }
+                            }
                             Rectangle { horizontal-stretch: 1; }
-                            Text { text: "E2E"; color: Theme.accent; font-size: 10px; font-family: "Consolas"; vertical-alignment: center; }
+                            VC { if root.room-active: Btn { small: true; text: root.room-info-open ? "Ocultar info" : "Info sala"; active: root.room-info-open; clicked => { root.room-info-open = !root.room-info-open; } } }
+                            VC { Btn {
+                                small: true;
+                                text: root.chat-open ? "Ocultar chat" : (root.unread-chat > 0 ? ("Chat · " + root.unread-chat) : "Chat");
+                                active: !root.chat-open && root.unread-chat > 0;
+                                clicked => {
+                                    root.chat-open = !root.chat-open;
+                                    if root.chat-open { root.unread-chat = 0; }
+                                    root.save-chat-prefs(root.chat-open, root.chat-width / 1px);
+                                }
+                            } }
                         }
+
+                        if root.deafened: Rectangle {
+                            height: 34px; border-radius: 10px;
+                            background: Theme.bad-soft; border-width: 1px; border-color: #FF575766;
+                            Text { width: 100%; height: 100%; text: "ENSORDECIDO — pulsa OÍR para volver a escuchar"; color: Theme.bad; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        }
+
+                        if root.room-active && root.room-info-open: Rectangle {
+                            border-radius: 12px; background: Theme.panel-2;
+                            border-width: 1px; border-color: Theme.line;
+                            VerticalLayout {
+                                padding: 12px; spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    VC { width: 7px; Led { d: 7px; width: 7px; height: 7px; c-on: Theme.live; lit: !root.room-locked; } }
+                                    Text { text: (root.room-locked ? "Sala bloqueada" : "Sala abierta") + " · Cifrado E2E (iroh)"; color: Theme.live; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.room-is-host: VC { Btn { small: true; text: "Copiar ticket"; primary: true; clicked => { root.copy-text(root.room-code); } } }
+                                    if root.room-is-host: VC { Btn { small: true; text: "Regenerar"; clicked => { root.regen-room-code(); } } }
+                                    if root.room-is-host: VC { Btn { small: true; text: root.room-locked ? "Abrir" : "Bloquear"; active: root.room-locked; clicked => { root.toggle-room-lock(); } } }
+                                }
+                                if root.room-is-host: Text { text: root.room-code; color: Theme.muted; font-size: 10px; font-family: "Consolas"; wrap: char-wrap; }
+                            }
+                        }
+
+                        for req in root.room-reqs: Rectangle {
+                            height: 42px; border-radius: 10px;
+                            background: Theme.warn-soft; border-width: 1px; border-color: #FF7A4555;
+                            HorizontalLayout {
+                                padding-left: 12px; padding-right: 8px; spacing: 8px;
+                                VC { width: 7px; Led { d: 7px; width: 7px; height: 7px; c-on: Theme.warn; lit: true; } }
+                                Text { text: req.name + " pide entrar a la sala"; color: Theme.warn; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+                                VC { Btn { small: true; text: "Aceptar"; primary: true; clicked => { root.approve-room-req(req.id); } } }
+                                VC { Btn { small: true; text: "Rechazar"; ghost: true; clicked => { root.reject-room-req(req.id); } } }
+                            }
+                        }
+                        for freq in root.friend-reqs: Rectangle {
+                            height: 42px; border-radius: 10px;
+                            background: Theme.live-soft; border-width: 1px; border-color: #45E07F55;
+                            HorizontalLayout {
+                                padding-left: 12px; padding-right: 8px; spacing: 8px;
+                                VC { width: 7px; Led { d: 7px; width: 7px; height: 7px; c-on: Theme.live; lit: true; } }
+                                Text { text: freq.name + " quiere ser tu amigo"; color: Theme.live; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+                                VC { Btn { small: true; text: "Añadir"; primary: true; clicked => { root.accept-friend-req(freq.id); } } }
+                                VC { Btn { small: true; text: "Ignorar"; ghost: true; clicked => { root.decline-friend-req(freq.id); } } }
+                            }
+                        }
+
+                        // canales de la mesa de mezclas
                         ScrollView {
                             vertical-stretch: 1;
-                            VerticalLayout {
+                            HorizontalLayout {
                                 spacing: 8px;
-                                for m in root.chat: Rectangle {
-                                    border-radius: 11px;
-                                    background: m.mine ? Theme.accent-soft : Theme.surface;
+                                alignment: start;
+
+                                // tu canal
+                                Rectangle {
+                                    width: 132px; border-radius: 14px;
+                                    background: Theme.panel;
+                                    border-width: 1px; border-color: root.mic-muted ? #FF575755 : Theme.line-2;
                                     VerticalLayout {
-                                        padding: 9px; spacing: 3px;
+                                        padding: 9px; spacing: 5px; alignment: start;
+                                        Avatar {
+                                            letter: root.my-name != "" ? "YO" : "?"; sz: 42px;
+                                            quality: root.mic-muted ? 2 : 0;
+                                        }
                                         HorizontalLayout {
                                             spacing: 6px;
-                                            Text { text: m.from; color: m.mine ? Theme.accent : Theme.dim; font-size: 10px; font-weight: 800; }
-                                            Text { text: m.time; color: Theme.muted; font-size: 9px; font-family: "Consolas"; vertical-alignment: center; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            IconBtn { text: "⧉"; width: 18px; height: 18px; clicked => { root.copy-text(m.text); } }
+                                            Text { text: root.my-name != "" ? root.my-name : "Tú"; color: Theme.text; font-size: 12px; font-weight: 700; overflow: TextOverflow.elide; horizontal-stretch: 1; }
                                         }
-                                        Text { text: m.text; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+                                        Text {
+                                            text: root.mic-mode == 0 ? "ABIERTO" : (root.mic-mode == 1 ? "POR VOZ" : "PTT");
+                                            color: root.mic-muted ? Theme.bad : Theme.accent;
+                                            font-size: 9px; font-weight: 800; font-family: "Consolas"; letter-spacing: 1px;
+                                            height: 10px;
+                                        }
+                                        Text { text: "E2E · Opus 48 kHz"; color: Theme.muted; font-size: 8.5px; font-family: "Consolas"; height: 11px; overflow: TextOverflow.elide; }
+                                        VuV { height: 56px; level: root.mic-muted ? 0 : root.mic-level; show-notch: true; notch: root.threshold; }
+                                        Text { text: "UMBRAL"; color: Theme.muted; font-size: 8px; font-weight: 800; font-family: "Consolas"; letter-spacing: 1px; horizontal-alignment: center; width: 100%; }
+                                        HSlider { height: 24px; value: root.threshold; changed(v) => { root.set-threshold(v); } }
+                                        Rectangle { vertical-stretch: 1; }
                                     }
                                 }
-                                if root.chat.length == 0: Text {
-                                    text: "Los mensajes se borran al colgar. También puedes enviar capturas o archivos sin subir el ping.";
-                                    color: Theme.muted; font-size: 11px; wrap: word-wrap;
+
+                                // canales de participantes
+                                for p in root.parts: Rectangle {
+                                    width: 124px; border-radius: 14px;
+                                    background: p.speaking ? #1A2418 : Theme.panel-2;
+                                    border-width: 1px;
+                                    border-color: p.speaking ? Theme.live : (p.reconnecting ? Theme.warn : Theme.line);
+                                    animate background { duration: 120ms; }
+                                    animate border-color { duration: 120ms; }
+                                    VerticalLayout {
+                                        padding: 9px; spacing: 5px; alignment: start;
+                                        Avatar {
+                                            letter: p.initial; sz: 42px;
+                                            speaking: p.speaking && !p.muted;
+                                            quality: p.reconnecting ? 2 : p.quality;
+                                        }
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            Text { text: p.name; color: Theme.text; font-size: 12px; font-weight: 700; overflow: TextOverflow.elide; horizontal-stretch: 1; }
+                                            if !p.is-friend: Text { text: "inv."; color: Theme.muted; font-size: 9px; font-weight: 700; vertical-alignment: center; }
+                                        }
+                                        Text {
+                                            text: p.reconnecting ? "reconectando…" : p.info;
+                                            color: p.reconnecting ? Theme.warn : Theme.muted;
+                                            font-size: 8.5px; font-family: "Consolas";
+                                            height: 20px; wrap: word-wrap; overflow: TextOverflow.elide;
+                                        }
+                                        VuOn { height: 56px; active: p.speaking && !p.muted; }
+                                        Text { text: p.vol-txt; color: p.muted ? Theme.muted : Theme.dim; font-size: 9px; font-family: "Consolas"; horizontal-alignment: center; width: 100%; }
+                                        VerticalLayout {
+                                            alignment: center; height: 46px;
+                                            VSlider { height: 46px; value: p.vol / 2; changed(v) => { root.set-friend-volume(p.key, v * 2); } }
+                                        }
+                                        Btn { small: true; text: p.muted ? "Muteado" : "Escuchar"; active: !p.muted; ghost: p.muted; clicked => { root.toggle-friend-mute(p.key); } }
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            if !p.is-friend: Btn { small: true; text: "+Amigo"; ghost: true; clicked => { root.send-friend-req(p.key); } }
+                                            if root.room-is-host: Btn { small: true; text: "Host"; ghost: true; clicked => { root.transfer-host(p.key); } }
+                                            if root.room-is-host: IconBtn { text: "×"; tint: Theme.bad; width: 22px; height: 22px; clicked => { root.kick-peer(p.key); } }
+                                        }
+                                    }
+                                }
+
+                                if root.parts.length == 0: Rectangle {
+                                    width: 260px; height: 220px;
+                                    VerticalLayout {
+                                        alignment: center; spacing: 8px;
+                                        Text { text: root.room-active ? "Esperando invitados…" : "Conectando…"; color: Theme.text; font-size: 17px; font-weight: 800; horizontal-alignment: center; }
+                                        Text { text: root.room-active ? "Tu enlace walkie:// ya está copiado. Pásaselo a quien quieras." : "Estableciendo canal cifrado punto a punto."; color: Theme.muted; font-size: 12px; wrap: word-wrap; horizontal-alignment: center; }
+                                    }
                                 }
                             }
                         }
-                        for xf in root.transfers: Rectangle {
-                            height: 30px; border-radius: 8px; background: Theme.surface;
+
+                        // barra de transporte (deck)
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 54px; border-radius: 14px;
+                                background: Theme.panel;
+                                border-width: 1px; border-color: Theme.line-2;
+                                HorizontalLayout {
+                                    padding-left: 12px; padding-right: 12px; spacing: 7px;
+                                    VC { width: 9px; Led { d: 9px; width: 9px; height: 9px; c-on: Theme.live; lit: root.in-call; } }
+                                    VC { width: 74px; Disp { width: 74px; text: root.duration != "" ? root.duration : "00:00"; } }
+                                    VC { Btn { text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; active: !root.mic-muted; clicked => { root.toggle-mute(); } } }
+                                    VC { Btn { text: root.deafened ? "SORDO" : "OÍR"; danger: root.deafened; ghost: !root.deafened; clicked => { root.toggle-deafen(); } } }
+                                    VC { ptt := Rectangle {
+                                        width: 74px; height: 36px; border-radius: 10px;
+                                        background: (root.mic-mode == 2 && root.ptt-active) ? Theme.accent : Theme.panel-2;
+                                        border-width: 1px;
+                                        border-color: (root.mic-mode == 2 && root.ptt-active) ? Theme.accent : Theme.line-2;
+                                        property <bool> held: ptta.pressed;
+                                        changed held => { if self.held { root.ptt-down(); } else { root.ptt-up(); } }
+                                        ptta := TouchArea { mouse-cursor: MouseCursor.pointer; }
+                                        Text {
+                                            width: 100%; height: 100%;
+                                            text: "PTT";
+                                            color: (root.mic-mode == 2 && root.ptt-active) ? Theme.accent-ink : Theme.dim;
+                                            font-size: 11px; font-weight: 800;
+                                            horizontal-alignment: center; vertical-alignment: center;
+                                        }
+                                    } }
+                                    VC { Btn { small: true; text: root.all-muted ? "Oír todos" : "Sil. todos"; active: root.all-muted; ghost: !root.all-muted; clicked => { root.toggle-mute-all(); } } }
+                                    VC { Btn { small: true; text: "Compacto"; ghost: true; clicked => { root.compact-mode = true; } } }
+                                    VC { Btn { text: "Colgar"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } } }
+                                }
+                            }
+                        }
+                    }
+
+                    // divisoria arrastrable
+                    if root.chat-open: Rectangle {
+                        width: 6px;
+                        background: split-ta.has-hover || split-ta.pressed ? Theme.accent : Theme.line;
+                        split-ta := TouchArea {
+                            mouse-cursor: MouseCursor.col-resize;
+                            moved => {
+                                if self.pressed {
+                                    root.chat-width = max(230px, min(460px, root.chat-width - self.mouse-x));
+                                }
+                            }
+                            pointer-event(ev) => {
+                                if ev.kind == PointerEventKind.up {
+                                    root.save-chat-prefs(root.chat-open, root.chat-width / 1px);
+                                }
+                            }
+                        }
+                    }
+
+                    // drawer de chat
+                    if root.chat-open: Rectangle {
+                        width: root.chat-width;
+                        background: Theme.panel;
+                        VerticalLayout {
+                            padding: 14px; spacing: 10px;
                             HorizontalLayout {
-                                padding-left: 8px; padding-right: 4px; spacing: 6px;
+                                spacing: 8px;
+                                Text { text: "CHAT"; color: Theme.text; font-size: 12px; font-weight: 800; letter-spacing: 1.5px; vertical-alignment: center; }
+                                Rectangle { horizontal-stretch: 1; }
+                                VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.live; lit: true; } }
+                                Text { text: "E2E"; color: Theme.live; font-size: 10px; font-family: "Consolas"; vertical-alignment: center; }
+                                VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.chat-open = false; root.save-chat-prefs(false, root.chat-width / 1px); } } }
+                            }
+                            chat-sv := ScrollView {
+                                vertical-stretch: 1;
                                 VerticalLayout {
-                                    horizontal-stretch: 1; alignment: center; spacing: 3px;
-                                    Text { text: xf.label; color: Theme.dim; font-size: 10px; overflow: TextOverflow.elide; }
-                                    MeterBar { level: xf.progress; fill-color: Theme.accent; }
+                                    width: chat-sv.width - 6px;
+                                    spacing: 7px;
+                                    for m in root.chat: Rectangle {
+                                        border-radius: 10px;
+                                        background: m.mine ? Theme.accent-soft : Theme.panel-2;
+                                        border-width: 1px; border-color: m.mine ? #FFB03A44 : Theme.line;
+                                        VerticalLayout {
+                                            padding: 8px; spacing: 3px;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text { text: m.from; color: m.mine ? Theme.accent : Theme.dim; font-size: 10px; font-weight: 800; overflow: TextOverflow.elide; }
+                                                Text { text: m.time; color: Theme.muted; font-size: 9px; font-family: "Consolas"; vertical-alignment: center; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                VC { width: 18px; IconBtn { text: "⧉"; width: 18px; height: 18px; tint: Theme.muted; clicked => { root.copy-text(m.text); } } }
+                                            }
+                                            Text { text: m.text; color: Theme.text; font-size: 12px; wrap: word-wrap; }
+                                        }
+                                    }
+                                    if root.chat.length == 0: Text {
+                                        text: "Los mensajes se borran al colgar. También puedes enviar capturas o archivos sin subir el ping.";
+                                        color: Theme.muted; font-size: 11px; wrap: word-wrap;
+                                    }
                                 }
-                                IconBtn { text: "×"; width: 20px; height: 20px; clicked => { root.cancel-transfer(xf.id); } }
                             }
-                        }
-                        HorizontalLayout {
-                            spacing: 4px;
-                            PillBtn { small: true; text: "Imagen"; ghost: true; clicked => { root.send-clip-image(); } }
-                            PillBtn { small: true; text: "Archivo"; ghost: true; clicked => { root.pick-send-file(); } }
-                            PillBtn { small: true; text: "Carpeta"; ghost: true; clicked => { root.open-downloads(); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            CleanInput {
-                                horizontal-stretch: 1; placeholder: "Escribe…";
-                                text <=> root.chat-text;
-                                accepted(t) => { root.send-chat(t); root.chat-text = ""; }
+                            for xf in root.transfers: Rectangle {
+                                height: 34px; border-radius: 9px;
+                                background: Theme.panel-2; border-width: 1px; border-color: Theme.line;
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 4px; spacing: 6px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1; alignment: center; spacing: 4px;
+                                        Text { text: xf.label; color: Theme.dim; font-size: 10px; overflow: TextOverflow.elide; }
+                                        MeterH { level: xf.progress; }
+                                    }
+                                    VC { width: 20px; IconBtn { text: "×"; width: 20px; height: 20px; tint: Theme.muted; clicked => { root.cancel-transfer(xf.id); } } }
+                                }
                             }
-                            PillBtn { small: true; text: "↵"; primary: true; height: 36px; clicked => { root.send-chat(root.chat-text); root.chat-text = ""; } }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Btn { small: true; text: "Imagen"; ghost: true; clicked => { root.send-clip-image(); } }
+                                Btn { small: true; text: "Archivo"; ghost: true; clicked => { root.pick-send-file(); } }
+                                Btn { small: true; text: "Carpeta"; ghost: true; clicked => { root.open-downloads(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Field {
+                                    horizontal-stretch: 1; placeholder: "Escribe…";
+                                    text <=> root.chat-text;
+                                    accepted(t) => { root.send-chat(t); root.chat-text = ""; }
+                                }
+                                VC { Btn { small: true; text: "↵"; primary: true; height: 36px; clicked => { root.send-chat(root.chat-text); root.chat-text = ""; } } }
+                            }
                         }
                     }
                 }
-            }
 
-            // ========== PANTALLA 2: AJUSTES (columna única editorial) ==========
-            if !(root.in-call && root.compact-mode) && root.screen == 2: ScrollView {
-                HorizontalLayout {
-                    alignment: center;
-                    VerticalLayout {
-                        max-width: 680px; min-width: 480px;
-                        padding: 28px; spacing: 18px;
-
-                        Text { text: "Ajustes"; color: Theme.text; font-size: 24px; font-weight: 800; }
-
-                        // Perfil y audio
+                // ==== PANTALLA 2: AJUSTES ====
+                if !(root.in-call && root.compact-mode) && root.screen == 2: ScrollView {
+                    HorizontalLayout {
+                        alignment: center;
                         VerticalLayout {
-                            spacing: 8px;
-                            Text { text: "PERFIL Y DISPOSITIVOS"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                CleanInput { horizontal-stretch: 1; placeholder: "Tu nombre visible"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); } }
-                                PillBtn { small: true; text: "Guardar"; primary: true; clicked => { root.set-my-name(root.my-name); } }
-                            }
-                            Text { text: "Micrófono (recuerda tus ajustes por dispositivo)"; color: Theme.dim; font-size: 11px; }
-                            CleanSelect { options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
-                            Text { text: "Salida de audio"; color: Theme.dim; font-size: 11px; }
-                            CleanSelect { options: root.devices-out; current: root.out-name; picked(n) => { root.set-output(n); } }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                PillBtn { small: true; text: "Actualizar lista"; clicked => { root.refresh-devices(); } }
-                                PillBtn { small: true; text: "Tono de prueba"; clicked => { root.test-output-tone(); } }
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.line; }
+                            max-width: 700px; min-width: 560px;
+                            padding: 28px; spacing: 18px;
 
-                        // Voz y procesamiento
-                        VerticalLayout {
-                            spacing: 10px;
-                            Text { text: "MICRÓFONO Y FILTROS"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                PillBtn { small: true; text: "Abierto"; active: root.mic-mode == 0; clicked => { root.set-mic-mode(0); } }
-                                PillBtn { small: true; text: "Por voz"; active: root.mic-mode == 1; clicked => { root.set-mic-mode(1); } }
-                                PillBtn { small: true; text: "Pulsar para hablar"; active: root.mic-mode == 2; clicked => { root.set-mic-mode(2); } }
-                            }
-                            Text { text: "Umbral de voz"; color: Theme.dim; font-size: 11px; }
-                            CleanSlider { value: root.threshold; changed(v) => { root.set-threshold(v); } }
-                            MeterBar { level: root.mic-level * 4; fill-color: root.mic-level > (root.threshold * root.threshold * 0.25) ? Theme.accent : Theme.dim; }
-                            Text { text: "Cola al soltar PTT: " + root.ptt-tail-txt; color: Theme.dim; font-size: 11px; }
-                            CleanSlider { value: root.ptt-tail; changed(v) => { root.set-ptt-tail(v); } }
-                            SwitchRow { title: "Cancelación de eco (AEC3)"; subtitle: "Recomendado si usas altavoces. 0 coste cuando está apagado."; checked: root.aec-enabled; toggled => { root.toggle-aec(); } }
-                            Text { text: "Reducción de ruido de fondo"; color: Theme.dim; font-size: 11px; }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                PillBtn { small: true; text: "Off"; active: root.ns-level == 0; clicked => { root.set-ns-level(0); } }
-                                PillBtn { small: true; text: "Suave"; active: root.ns-level == 1; clicked => { root.set-ns-level(1); } }
-                                PillBtn { small: true; text: "Media"; active: root.ns-level == 2; clicked => { root.set-ns-level(2); } }
-                                PillBtn { small: true; text: "Alta"; active: root.ns-level == 3; clicked => { root.set-ns-level(3); } }
-                            }
-                            if root.ns-level > 0: VerticalLayout {
-                                spacing: 4px;
-                                Text { text: "Intensidad del filtro: " + root.ns-mix-txt; color: Theme.dim; font-size: 11px; }
-                                CleanSlider { value: root.ns-mix; changed(v) => { root.set-ns-mix(v); } }
-                            }
-                            Text { text: "Ganancia de micro: " + root.mic-gain-txt; color: Theme.dim; font-size: 11px; }
-                            CleanSlider { value: root.mic-gain; changed(v) => { root.set-mic-gain(v); } }
-                            Text { text: "Volumen general de llamada: " + root.master-vol-txt; color: Theme.dim; font-size: 11px; }
-                            CleanSlider { value: root.master-vol; changed(v) => { root.set-master-vol(v); } }
-                            Text { text: "Volumen de avisos y timbre"; color: Theme.dim; font-size: 11px; }
-                            CleanSlider { value: root.sounds; changed(v) => { root.set-sounds(v); } }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                PillBtn { small: true; text: root.mic-test ? "Detener prueba" : "Probar mi micro"; active: root.mic-test; clicked => { root.toggle-mic-test(); } }
-                                PillBtn { small: true; text: "0 %"; ghost: root.test-loss != 0; active: root.test-loss == 0; clicked => { root.set-test-loss(0); } }
-                                PillBtn { small: true; text: "5 %"; ghost: root.test-loss != 5; active: root.test-loss == 5; clicked => { root.set-test-loss(5); } }
-                                PillBtn { small: true; text: "15 %"; ghost: root.test-loss != 15; active: root.test-loss == 15; clicked => { root.set-test-loss(15); } }
-                            }
-                            if root.mic-test: Text { text: root.mic-test-hint; color: Theme.accent; font-size: 11px; wrap: word-wrap; }
-                        }
-                        Rectangle { height: 1px; background: Theme.line; }
+                            Text { text: "Ajustes"; color: Theme.text; font-size: 24px; font-weight: 800; }
+                            if root.show-tooltips: Text { text: "Todo se guarda al instante y se recuerda por dispositivo de micro."; color: Theme.muted; font-size: 12px; }
 
-                        // Atajos
-                        VerticalLayout {
-                            spacing: 6px;
-                            Text { text: "ATAJOS PASIVOS (VALEN CON EL JUEGO DELANTE)"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
-                            HorizontalLayout {
+                            SecHead { label: "PERFIL Y DISPOSITIVOS"; }
+                            VerticalLayout {
                                 spacing: 8px;
-                                Text { text: "Pulsar para hablar"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                PillBtn { small: true; text: root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } }
-                                IconBtn { text: "×"; clicked => { root.clear-key(0); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Field { horizontal-stretch: 1; placeholder: "Tu nombre visible"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); } }
+                                    VC { Btn { small: true; text: "Guardar"; primary: true; clicked => { root.set-my-name(root.my-name); } } }
+                                }
+                                Text { text: "Micrófono (recuerda ajustes por dispositivo)"; color: Theme.dim; font-size: 11px; }
+                                Select { options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
+                                Text { text: "Salida de audio"; color: Theme.dim; font-size: 11px; }
+                                Select { options: root.devices-out; current: root.out-name; picked(n) => { root.set-output(n); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Btn { small: true; text: "Actualizar lista"; clicked => { root.refresh-devices(); } }
+                                    Btn { small: true; text: "Tono de prueba"; clicked => { root.test-output-tone(); } }
+                                }
                             }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: "Silenciar micro"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                PillBtn { small: true; text: root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } }
-                                IconBtn { text: "×"; clicked => { root.clear-key(1); } }
-                            }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                Text { text: "Ensordecer"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                PillBtn { small: true; text: root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } }
-                                IconBtn { text: "×"; clicked => { root.clear-key(2); } }
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.line; }
 
-                        // Preferencias de llamada y ventana
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text { text: "COMPORTAMIENTO Y OVERLAY"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
-                            SwitchRow { title: "Overlay sobre el juego"; subtitle: "Solo en llamada. No roba foco ni clics (0 GPU)."; checked: root.overlay-enabled; toggled => { root.toggle-overlay(); } }
-                            SwitchRow { title: "Cerrar a bandeja del sistema"; subtitle: "Sigue junto al reloj con ~1 MB de RAM física."; checked: root.close-to-tray; toggled => { root.toggle-close-to-tray(); } }
-                            SwitchRow { title: "No suspender Windows en llamada"; checked: root.prevent-sleep; toggled => { root.toggle-prevent-sleep(); } }
-                            SwitchRow { title: "Recordar micro silenciado"; checked: root.remember-mute; toggled => { root.toggle-remember-mute(); } }
-                            SwitchRow { title: "Confirmar antes de colgar"; checked: root.confirm-leave; toggled => { root.toggle-confirm-leave(); } }
-                            SwitchRow { title: "Sonidos al entrar y salir"; checked: root.join-leave-sounds; toggled => { root.toggle-join-leave-sounds(); } }
-                            SwitchRow { title: "Silenciar avisos en llamada"; checked: root.mute-notes-in-call; toggled => { root.toggle-mute-notes(); } }
-                            SwitchRow { title: "Mostrar ayudas breves"; checked: root.show-tooltips; toggled => { root.toggle-show-tooltips(); } }
-                            HorizontalLayout {
-                                padding-top: 8px; spacing: 8px;
-                                Text { text: "Límite de archivo:"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
-                                PillBtn { small: true; text: "10 MB"; active: root.max-file-mb == 10; ghost: root.max-file-mb != 10; clicked => { root.set-max-file-mb(10); } }
-                                PillBtn { small: true; text: "25 MB"; active: root.max-file-mb == 25; ghost: root.max-file-mb != 25; clicked => { root.set-max-file-mb(25); } }
-                                PillBtn { small: true; text: "50 MB"; active: root.max-file-mb == 50; ghost: root.max-file-mb != 50; clicked => { root.set-max-file-mb(50); } }
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.line; }
-
-                        // Copias y diagnóstico
-                        VerticalLayout {
-                            spacing: 10px;
-                            Text { text: "DIAGNÓSTICO Y COPIAS"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.5px; }
-                            HorizontalLayout {
-                                spacing: 8px;
-                                PillBtn { small: true; text: "Diagnóstico"; clicked => { root.quick-diag(); } }
-                                PillBtn { small: true; text: "Informe (.txt)"; clicked => { root.save-report(); } }
-                                PillBtn { small: true; text: "Exportar copia"; clicked => { root.export-backup(); } }
-                                PillBtn { small: true; text: "Importar copia"; clicked => { root.import-backup(); } }
-                            }
-                            HorizontalLayout {
+                            SecHead { label: "MICRÓFONO Y FILTROS"; }
+                            VerticalLayout {
                                 spacing: 10px;
-                                PillBtn { small: true; text: "Restablecer ajustes"; ghost: true; clicked => { root.reset-settings(); } }
-                                Rectangle { horizontal-stretch: 1; }
-                                Text { text: "Autor: Dragon56YT · Uso no comercial (LICENSE)"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                                Seg { opts: ["Abierto", "Por voz", "Pulsar para hablar"]; val: root.mic-mode; picked(i) => { root.set-mic-mode(i); } }
+                                Text { text: "Umbral de voz"; color: Theme.dim; font-size: 11px; }
+                                HSlider { value: root.threshold; changed(v) => { root.set-threshold(v); } }
+                                MeterH { level: root.mic-level * 4; }
+                                Text { text: "Cola al soltar PTT: " + root.ptt-tail-txt; color: Theme.dim; font-size: 11px; }
+                                HSlider { value: root.ptt-tail; changed(v) => { root.set-ptt-tail(v); } }
+                                ToggleRow { title: "Cancelación de eco (AEC3)"; subtitle: "Recomendado si usas altavoces. 0 coste apagado."; checked: root.aec-enabled; toggled => { root.toggle-aec(); } }
+                                Text { text: "Reducción de ruido de fondo"; color: Theme.dim; font-size: 11px; }
+                                Seg { opts: ["Off", "Suave", "Media", "Alta"]; val: root.ns-level; picked(i) => { root.set-ns-level(i); } }
+                                if root.ns-level > 0: VerticalLayout {
+                                    spacing: 4px;
+                                    Text { text: "Intensidad del filtro: " + root.ns-mix-txt; color: Theme.dim; font-size: 11px; }
+                                    HSlider { value: root.ns-mix; changed(v) => { root.set-ns-mix(v); } }
+                                }
+                                Text { text: "Ganancia de micro: " + root.mic-gain-txt; color: Theme.dim; font-size: 11px; }
+                                HSlider { value: root.mic-gain; changed(v) => { root.set-mic-gain(v); } }
+                                Text { text: "Volumen general de llamada: " + root.master-vol-txt; color: Theme.dim; font-size: 11px; }
+                                HSlider { value: root.master-vol; changed(v) => { root.set-master-vol(v); } }
+                                Text { text: "Volumen de avisos y timbre"; color: Theme.dim; font-size: 11px; }
+                                HSlider { value: root.sounds; changed(v) => { root.set-sounds(v); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Btn { small: true; text: root.mic-test ? "Detener prueba" : "Probar mi micro"; active: root.mic-test; clicked => { root.toggle-mic-test(); } }
+                                    Btn { small: true; text: "0 %"; ghost: root.test-loss != 0; active: root.test-loss == 0; clicked => { root.set-test-loss(0); } }
+                                    Btn { small: true; text: "5 %"; ghost: root.test-loss != 5; active: root.test-loss == 5; clicked => { root.set-test-loss(5); } }
+                                    Btn { small: true; text: "15 %"; ghost: root.test-loss != 15; active: root.test-loss == 15; clicked => { root.set-test-loss(15); } }
+                                }
+                                if root.mic-test: Text { text: root.mic-test-hint; color: Theme.accent; font-size: 11px; wrap: word-wrap; }
+                            }
+
+                            SecHead { label: "ATAJOS PASIVOS (NO ROBAN TECLA AL JUEGO)"; }
+                            VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Pulsar para hablar"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } } }
+                                    VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(0); } } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Silenciar micro"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } } }
+                                    VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(1); } } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Ensordecer"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } } }
+                                    VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(2); } } }
+                                }
+                            }
+
+                            SecHead { label: "COMPORTAMIENTO Y OVERLAY"; }
+                            VerticalLayout {
+                                spacing: 2px;
+                                ToggleRow { title: "Overlay sobre el juego"; subtitle: "Solo en llamada. No roba foco ni clics (0 GPU)."; checked: root.overlay-enabled; toggled => { root.toggle-overlay(); } }
+                                ToggleRow { title: "Cerrar a bandeja del sistema"; subtitle: "Sigue junto al reloj con ~1 MB de RAM física."; checked: root.close-to-tray; toggled => { root.toggle-close-to-tray(); } }
+                                ToggleRow { title: "No suspender Windows en llamada"; checked: root.prevent-sleep; toggled => { root.toggle-prevent-sleep(); } }
+                                ToggleRow { title: "Recordar micro silenciado"; checked: root.remember-mute; toggled => { root.toggle-remember-mute(); } }
+                                ToggleRow { title: "Confirmar antes de colgar"; checked: root.confirm-leave; toggled => { root.toggle-confirm-leave(); } }
+                                ToggleRow { title: "Sonidos al entrar y salir"; checked: root.join-leave-sounds; toggled => { root.toggle-join-leave-sounds(); } }
+                                ToggleRow { title: "Silenciar avisos en llamada"; checked: root.mute-notes-in-call; toggled => { root.toggle-mute-notes(); } }
+                                ToggleRow { title: "Mostrar ayudas breves"; checked: root.show-tooltips; toggled => { root.toggle-show-tooltips(); } }
+                                HorizontalLayout {
+                                    padding-top: 8px; spacing: 8px;
+                                    Text { text: "Límite de archivo:"; color: Theme.dim; font-size: 12px; vertical-alignment: center; }
+                                    VC { Seg { horizontal-stretch: 1; opts: ["10 MB", "25 MB", "50 MB"]; val: root.max-file-mb == 10 ? 0 : (root.max-file-mb == 25 ? 1 : 2); picked(i) => { root.set-max-file-mb(i == 0 ? 10 : (i == 1 ? 25 : 50)); } } }
+                                }
+                            }
+
+                            SecHead { label: "DIAGNÓSTICO Y COPIAS"; }
+                            VerticalLayout {
+                                spacing: 10px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Btn { small: true; text: "Diagnóstico"; clicked => { root.quick-diag(); } }
+                                    Btn { small: true; text: "Informe (.txt)"; clicked => { root.save-report(); } }
+                                    Btn { small: true; text: "Exportar copia"; clicked => { root.export-backup(); } }
+                                    Btn { small: true; text: "Importar copia"; clicked => { root.import-backup(); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Btn { small: true; text: "Restablecer ajustes"; ghost: true; clicked => { root.reset-settings(); } }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text { text: "Autor: Dragon56YT · Uso no comercial (LICENSE)"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                                }
                             }
                         }
                     }
@@ -1164,51 +1494,65 @@ export component MainWindow inherits Window {
 
     // ---- aviso discreto de micro silenciado ----
     if root.mute-warn: Rectangle {
-        x: (parent.width - 210px) / 2; y: 14px;
-        width: 210px; height: 28px; border-radius: 14px;
+        x: (parent.width - 220px) / 2; y: 14px;
+        width: 220px; height: 30px; border-radius: 10px;
         background: Theme.warn;
-        Text { width: 100%; height: 100%; text: "¡Estás silenciado!"; color: #161715; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        Text { width: 100%; height: 100%; text: "¡Estás silenciado!"; color: #1E130A; font-size: 11px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
     }
 
-    // ---- toasts compactos abajo a la derecha (máx. 2, nunca tapan controles) ----
+    // ---- toasts apilados en la zona baja del raíl (nunca sobre controles) ----
     for n[i] in root.notes: Rectangle {
-        x: parent.width - 268px;
-        y: parent.height - 46px - ((root.notes.length - 1 - i) * 38px);
-        width: 252px; height: 32px; border-radius: 16px;
-        background: n.strong ? Theme.accent : Theme.surface2;
-        border-width: 1px; border-color: n.strong ? Theme.accent : Theme.line2;
+        x: 8px;
+        y: parent.height - 160px - ((root.notes.length - 1 - i) * 40px);
+        width: 220px; height: 34px; border-radius: 10px;
+        background: n.strong ? Theme.accent-soft : Theme.panel-3;
+        border-width: 1px;
+        border-color: n.strong ? #FFB03A88 : Theme.line-2;
         TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.dismiss-note(i); } }
         HorizontalLayout {
-            padding-left: 12px; padding-right: 10px; spacing: 6px;
+            padding-left: 0px; padding-right: 8px; spacing: 8px;
+            Rectangle { width: 4px; height: 100%; border-radius: 2px; background: Theme.accent; }
             Text {
-                text: n.text; color: n.strong ? Theme.accent-ink : Theme.text;
+                text: n.text; color: n.strong ? Theme.accent : Theme.text;
                 font-size: 11px; font-weight: 600; vertical-alignment: center;
                 overflow: TextOverflow.elide; horizontal-stretch: 1;
             }
-            Text { text: "×"; color: n.strong ? Theme.accent-ink : Theme.muted; font-size: 12px; font-weight: 700; vertical-alignment: center; }
+            Text { text: "×"; color: Theme.muted; font-size: 12px; font-weight: 700; vertical-alignment: center; }
         }
     }
 
     // ---- modal llamada entrante ----
     if root.incoming: Rectangle {
         width: 100%; height: 100%;
-        background: #000000B8;
+        background: #000000DB;
         TouchArea {}
         Rectangle {
-            width: 340px; height: 214px;
-            x: (parent.width - 340px) / 2; y: (parent.height - 214px) / 2;
-            border-radius: 20px; background: Theme.surface;
-            border-width: 1px; border-color: Theme.accent;
+            width: 360px; height: 250px;
+            x: (parent.width - 360px) / 2; y: (parent.height - 250px) / 2;
+            border-radius: 18px; background: Theme.panel;
+            border-width: 1px; border-color: Theme.live;
             VerticalLayout {
-                padding: 24px; spacing: 10px;
-                Text { text: "LLAMADA ENTRANTE"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 2px; horizontal-alignment: center; }
-                Text { text: root.incoming-name; color: Theme.text; font-size: 24px; font-weight: 800; horizontal-alignment: center; overflow: TextOverflow.elide; }
+                padding: 24px; spacing: 10px; alignment: center;
+                Text { text: "LLAMADA ENTRANTE"; color: Theme.accent; font-size: 10px; font-weight: 800; font-family: "Consolas"; letter-spacing: 2px; horizontal-alignment: center; }
+                Rectangle {
+                    width: 64px; height: 64px; border-radius: 14px;
+                    background: Theme.panel-3; border-width: 1px; border-color: Theme.live;
+                    Led { x: parent.width - 15px; y: 3px; d: 8px; width: 14px; height: 14px; c-on: Theme.live; halo: true; lit: true; }
+                    Text {
+                        x: 6px; width: parent.width - 12px; height: 100%;
+                        text: root.incoming-name;
+                        color: Theme.text; font-size: 13px; font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        overflow: TextOverflow.elide;
+                    }
+                }
+                Text { text: root.incoming-name; color: Theme.text; font-size: 22px; font-weight: 800; horizontal-alignment: center; overflow: TextOverflow.elide; }
                 Text { text: root.incoming-count + " personas · E2E"; color: Theme.dim; font-size: 11px; horizontal-alignment: center; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 10px; alignment: center;
-                    PillBtn { text: "Rechazar"; danger: true; clicked => { root.reject(); } }
-                    PillBtn { text: "Aceptar"; primary: true; clicked => { root.accept(); } }
+                    Btn { text: "Rechazar"; danger: true; clicked => { root.reject(); } }
+                    Btn { text: "Aceptar"; primary: true; clicked => { root.accept(); } }
                 }
             }
         }
@@ -1217,21 +1561,22 @@ export component MainWindow inherits Window {
     // ---- modal confirmar colgar ----
     if root.confirm-leave-open: Rectangle {
         width: 100%; height: 100%;
-        background: #000000B8;
+        background: #000000DB;
         TouchArea {}
         Rectangle {
-            width: 320px; height: 158px;
-            x: (parent.width - 320px) / 2; y: (parent.height - 158px) / 2;
-            border-radius: 18px; background: Theme.surface;
-            border-width: 1px; border-color: Theme.line2;
+            width: 330px; height: 160px;
+            x: (parent.width - 330px) / 2; y: (parent.height - 160px) / 2;
+            border-radius: 16px; background: Theme.panel;
+            border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 22px; spacing: 12px;
                 Text { text: "¿Colgar la llamada?"; color: Theme.text; font-size: 16px; font-weight: 800; }
+                if root.show-tooltips: Text { text: "Se enviará una despedida limpia a los " + root.n-parts + " participantes."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
-                    spacing: 10px; alignment: end;
-                    PillBtn { text: "Seguir"; ghost: true; clicked => { root.confirm-leave-open = false; } }
-                    PillBtn { text: "Colgar"; danger: true; clicked => { root.confirm-leave-open = false; root.hangup(); } }
+                    spacing: 10px;
+                    Btn { text: "Seguir"; ghost: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; } }
+                    Btn { text: "Colgar"; danger: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; root.hangup(); } }
                 }
             }
         }
@@ -1240,24 +1585,24 @@ export component MainWindow inherits Window {
     // ---- modal renombrar amigo ----
     if root.rename-open: Rectangle {
         width: 100%; height: 100%;
-        background: #000000B8;
+        background: #000000DB;
         TouchArea {}
         Rectangle {
-            width: 340px; height: 182px;
-            x: (parent.width - 340px) / 2; y: (parent.height - 182px) / 2;
-            border-radius: 18px; background: Theme.surface;
-            border-width: 1px; border-color: Theme.line2;
+            width: 340px; height: 190px;
+            x: (parent.width - 340px) / 2; y: (parent.height - 190px) / 2;
+            border-radius: 16px; background: Theme.panel;
+            border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 22px; spacing: 10px;
                 Text { text: "Renombrar amigo"; color: Theme.text; font-size: 15px; font-weight: 800; }
-                CleanInput {
+                Field {
                     placeholder: "Nuevo nombre"; text <=> root.rename-new;
                     accepted(t) => { root.rename-friend(root.rename-old, t); root.rename-open = false; }
                 }
                 HorizontalLayout {
                     spacing: 10px; alignment: end;
-                    PillBtn { text: "Cancelar"; ghost: true; clicked => { root.rename-open = false; } }
-                    PillBtn { text: "Guardar"; primary: true; clicked => { root.rename-friend(root.rename-old, root.rename-new); root.rename-open = false; } }
+                    Btn { text: "Cancelar"; ghost: true; clicked => { root.rename-open = false; } }
+                    Btn { text: "Guardar"; primary: true; clicked => { root.rename-friend(root.rename-old, root.rename-new); root.rename-open = false; } }
                 }
             }
         }
