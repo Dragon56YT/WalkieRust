@@ -1,0 +1,15 @@
+[package]
+name = "walkie"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+iroh = "1"
+tokio = { version = "1", features = ["full"] }
+cpal = "0.15"
+anyhow = "1"
+bytes = "1"
+
+[profile.release]
+lto = true
+strip = true
