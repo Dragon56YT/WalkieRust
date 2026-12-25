@@ -1,0 +1,485 @@
+//! Amigos, grupos y ajustes guardados en %APPDATA%\WalkieRust\amigos.json.
+//! Escritura atómica (.tmp -> rename) y respaldo si un archivo está corrupto
+//! para no perder nunca la lista de amigos.
+//! Nunca se sube ni se muestra la clave secreta.
+
+use crate::log;
+use iroh::{EndpointId, SecretKey};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Friend {
+    pub id: String, // EndpointId en texto
+    pub name: String,
+    #[serde(default = "one")]
+    pub volume: f32, // 0..2
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(skip)]
+    pub selected: bool, // selección de la interfaz, no se guarda
+}
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Group {
+    pub name: String,
+    pub members: Vec<String>, // ids en texto
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct MicPreset {
+    pub threshold: f32,
+    pub mic_gain: f32,
+    pub ns_level: u8,
+    pub ns_mix: f32,
+    pub aec: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Stored {
+    #[serde(default)]
+    pub my_name: String, // miniperfil: nombre visible al llamar o entrar en sala
+    #[serde(default)]
+    pub mic_mode: u8, // 0 abierto, 1 por voz, 2 pulsar
+    #[serde(default = "def_threshold")]
+    pub threshold: f32, // 0..1 (se mapea a amplitud)
+    #[serde(default)]
+    pub ptt_key: String, // "" = sin tecla
+    #[serde(default)]
+    pub mute_key: String,
+    #[serde(default)]
+    pub deafen_key: String,
+    #[serde(default = "def_sounds")]
+    pub sounds: f32, // 0..1
+    #[serde(default)]
+    pub aec: bool, // cancelación de eco (altavoces); apagado por defecto = 0 CPU/RAM
+    #[serde(default)]
+    pub ns_level: u8, // supresión de ruido: 0=off, 1=suave, 2=media, 3=alta
+    #[serde(default = "one")]
+    pub ns_mix: f32, // 0..1 mezcla wet/dry de supresión de ruido
+    #[serde(default = "one")]
+    pub mic_gain: f32, // 0..2 ganancia de micrófono
+    #[serde(default = "one")]
+    pub master_vol: f32, // 0..2 volumen maestro de la llamada
+    #[serde(default)]
+    pub dnd: bool, // "No molestar"
+    #[serde(default = "def_ptt_tail")]
+    pub ptt_tail_ms: u16, // cola al soltar PTT (0..400 ms)
+    #[serde(default)]
+    pub input: Option<String>, // None = predeterminado
+    #[serde(default)]
+    pub output: Option<String>,
+    // Beta 3: suspensión, recordar silencio, límite de archivos y perfiles por micro
+    #[serde(default = "def_true")]
+    pub prevent_sleep: bool,
+    #[serde(default)]
+    pub remember_mute: bool,
+    #[serde(default)]
+    pub last_mic_muted: bool,
+    #[serde(default = "def_max_file_mb")]
+    pub max_file_mb: u32,
+    #[serde(default)]
+    pub per_mic: std::collections::HashMap<String, MicPreset>,
+    // Beta 4: interfaz nueva MAREA, bandeja y overlay
+    #[serde(default = "def_true")]
+    pub chat_open: bool,
+    #[serde(default = "def_chat_width")]
+    pub chat_width: f32,
+    #[serde(default)]
+    pub confirm_leave: bool,
+    #[serde(default = "def_true")]
+    pub join_leave_sounds: bool,
+    #[serde(default)]
+    pub mute_notes_in_call: bool,
+    #[serde(default = "def_true")]
+    pub close_to_tray: bool,
+    #[serde(default)]
+    pub overlay_enabled: bool,
+    #[serde(default = "def_true")]
+    pub show_tooltips: bool,
+    #[serde(default)]
+    pub win_w: u32,
+    #[serde(default)]
+    pub win_h: u32,
+}
+
+fn def_chat_width() -> f32 {
+    290.0
+}
+
+fn def_true() -> bool {
+    true
+}
+
+fn def_max_file_mb() -> u32 {
+    25
+}
+
+fn def_threshold() -> f32 {
+    0.4
+}
+
+fn def_sounds() -> f32 {
+    0.6
+}
+
+fn def_ptt_tail() -> u16 {
+    150
+}
+
+impl Default for Stored {
+    fn default() -> Self {
+        Self {
+            my_name: String::new(),
+            mic_mode: 0,
+            threshold: 0.4,
+            ptt_key: String::new(),
+            mute_key: String::new(),
+            deafen_key: String::new(),
+            sounds: 0.6,
+            aec: false,
+            ns_level: 0,
+            ns_mix: 1.0,
+            mic_gain: 1.0,
+            master_vol: 1.0,
+            dnd: false,
+            ptt_tail_ms: 150,
+            input: None,
+            output: None,
+            prevent_sleep: true,
+            remember_mute: false,
+            last_mic_muted: false,
+            max_file_mb: 25,
+            per_mic: std::collections::HashMap::new(),
+            chat_open: true,
+            chat_width: 290.0,
+            confirm_leave: false,
+            join_leave_sounds: true,
+            mute_notes_in_call: false,
+            close_to_tray: true,
+            overlay_enabled: false,
+            show_tooltips: true,
+            win_w: 1040,
+            win_h: 680,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub struct Store {
+    #[serde(default)]
+    pub friends: Vec<Friend>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    #[serde(default)]
+    pub settings: Stored,
+}
+
+pub fn data_dir() -> PathBuf {
+    PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("WalkieRust")
+}
+
+/// Carpeta Descargas del usuario (para informes y logs fáciles de encontrar).
+/// Si no existe, usa `data_dir()`.
+pub fn downloads_dir() -> PathBuf {
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        let dl = PathBuf::from(profile).join("Downloads");
+        if dl.is_dir() {
+            return dl;
+        }
+    }
+    data_dir()
+}
+
+impl Store {
+    /// Carga `amigos.json`. Si está dañado, NO lo sobrescribe: lo aparta como
+    /// `amigos.json.corrupto-<fecha>` y devuelve un aviso legible.
+    pub fn load_checked() -> (Store, Option<String>) {
+        Self::load_from_dir(&data_dir())
+    }
+
+    fn load_from_dir(dir: &Path) -> (Store, Option<String>) {
+        let json_path = dir.join("amigos.json");
+        if json_path.exists() {
+            match std::fs::read_to_string(&json_path) {
+                Ok(text) => match serde_json::from_str::<Store>(&text) {
+                    Ok(s) => return (s, None),
+                    Err(e) => {
+                        let backup_name = format!("amigos.json.corrupto-{}", log::ymd_hms(log::now_secs()));
+                        let backup = dir.join(&backup_name);
+                        let _ = std::fs::rename(&json_path, &backup);
+                        let msg = format!(
+                            "amigos.json estaba dañado ({e}). Guardé copia en {backup_name} y empecé con lista limpia."
+                        );
+                        log::error(&msg);
+                        return (Store::default(), Some(msg));
+                    }
+                },
+                Err(e) => {
+                    let msg = format!("no pude leer amigos.json: {e}");
+                    log::error(&msg);
+                    return (Store::default(), Some(msg));
+                }
+            }
+        }
+        // Migración desde el formato antiguo de la consola (v0.2)
+        let mut s = Store::default();
+        if let Ok(text) = std::fs::read_to_string(dir.join("amigos.txt")) {
+            for line in text.lines() {
+                if let Some((name, id)) = line.split_once(' ') {
+                    if id.parse::<EndpointId>().is_ok() {
+                        s.friends.push(Friend {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            volume: 1.0,
+                            muted: false,
+                            selected: false,
+                        });
+                    }
+                }
+            }
+        }
+        (s, None)
+    }
+
+    pub fn save(&self) -> anyhow::Result<()> {
+        #[cfg(test)]
+        {
+            return Ok(());
+        }
+        #[cfg(not(test))]
+        self.save_to_dir(&data_dir())
+    }
+
+    fn save_to_dir(&self, dir: &Path) -> anyhow::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        let final_path = dir.join("amigos.json");
+        let tmp_path = dir.join("amigos.json.tmp");
+        let data = serde_json::to_vec_pretty(self)?;
+        {
+            let mut f = std::fs::File::create(&tmp_path)?;
+            f.write_all(&data)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp_path, &final_path)?;
+        Ok(())
+    }
+
+    pub fn name_for(&self, id: &EndpointId) -> String {
+        let s = id.to_string();
+        self.friends
+            .iter()
+            .find(|f| f.id == s)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| s.chars().take(8).collect())
+    }
+
+    pub fn friend(&self, id: &EndpointId) -> Option<&Friend> {
+        let s = id.to_string();
+        self.friends.iter().find(|f| f.id == s)
+    }
+}
+
+/// Identidad fija: la SecretKey de iroh se guarda una vez y no sale de ahí.
+pub fn load_key() -> anyhow::Result<SecretKey> {
+    let path = data_dir().join("identidad.key");
+    if path.exists() {
+        let bytes: [u8; 32] = std::fs::read(&path)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("identidad.key dañado"))?;
+        return Ok(SecretKey::from_bytes(&bytes));
+    }
+    let key = SecretKey::generate();
+    std::fs::create_dir_all(data_dir())?;
+    save_key_to_dir(&data_dir(), &key)?;
+    Ok(key)
+}
+
+fn save_key_to_dir(dir: &Path, key: &SecretKey) -> anyhow::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("identidad.key");
+    let tmp = dir.join("identidad.key.tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&key.to_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+/// Copia de seguridad portable: amigos, grupos, ajustes e identidad (SECRETA).
+#[derive(Serialize, Deserialize)]
+struct BackupFile {
+    version: u8,
+    secret_key_hex: String,
+    store: Store,
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
+}
+
+fn from_hex_32(hex: &str) -> anyhow::Result<[u8; 32]> {
+    let h = hex.trim();
+    if h.len() != 64 {
+        anyhow::bail!("clave en backup inválida");
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&h[i * 2..i * 2 + 2], 16)
+            .map_err(|_| anyhow::anyhow!("hexadecimal inválido en backup"))?;
+    }
+    Ok(out)
+}
+
+impl Store {
+    /// Exporta amigos, grupos, ajustes y `identidad.key` a un archivo en Descargas.
+    pub fn export_backup_to(&self, path: &Path, key: &SecretKey) -> anyhow::Result<()> {
+        let backup = BackupFile {
+            version: 1,
+            secret_key_hex: to_hex(&key.to_bytes()),
+            store: Store {
+                friends: self.friends.clone(),
+                groups: self.groups.clone(),
+                settings: self.settings.clone(),
+            },
+        };
+        let data = serde_json::to_vec_pretty(&backup)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let tmp = path.with_extension("tmp");
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&data)?;
+            f.sync_all()?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Importa una copia de seguridad: hace respaldo `.bak` de lo actual antes de sobrescribir.
+    pub fn import_backup_from(path: &Path, target_dir: &Path) -> anyhow::Result<(Store, SecretKey)> {
+        let text = std::fs::read_to_string(path)?;
+        let parsed: BackupFile = serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!("backup dañado o formato desconocido: {e}"))?;
+        if parsed.version != 1 {
+            anyhow::bail!("versión de backup no soportada: {}", parsed.version);
+        }
+        let key_bytes = from_hex_32(&parsed.secret_key_hex)?;
+        let key = SecretKey::from_bytes(&key_bytes);
+
+        std::fs::create_dir_all(target_dir)?;
+        let stamp = log::ymd_hms(log::now_secs());
+        let old_json = target_dir.join("amigos.json");
+        if old_json.exists() {
+            let _ = std::fs::copy(&old_json, target_dir.join(format!("amigos.json.bak-{stamp}")));
+        }
+        let old_key = target_dir.join("identidad.key");
+        if old_key.exists() {
+            let _ = std::fs::copy(&old_key, target_dir.join(format!("identidad.key.bak-{stamp}")));
+        }
+        parsed.store.save_to_dir(target_dir)?;
+        save_key_to_dir(target_dir, &key)?;
+        Ok((parsed.store, key))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("walkierust_test_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_save_and_load_roundtrip() {
+        let dir = temp_dir("roundtrip");
+        let id = SecretKey::generate().public().to_string();
+        let mut s = Store::default();
+        s.friends.push(Friend {
+            id: id.clone(),
+            name: "Pepe".into(),
+            volume: 1.25,
+            muted: false,
+            selected: true,
+        });
+        s.save_to_dir(&dir).unwrap();
+        assert!(!dir.join("amigos.json.tmp").exists());
+
+        let (loaded, warn) = Store::load_from_dir(&dir);
+        assert!(warn.is_none());
+        assert_eq!(loaded.friends.len(), 1);
+        assert_eq!(loaded.friends[0].name, "Pepe");
+        assert_eq!(loaded.friends[0].id, id);
+        assert!(!loaded.friends[0].selected); // skip
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_json_is_backed_up_not_lost() {
+        let dir = temp_dir("corrupt");
+        std::fs::write(dir.join("amigos.json"), "{esto no es json").unwrap();
+
+        let (loaded, warn) = Store::load_from_dir(&dir);
+        assert!(warn.is_some());
+        assert!(loaded.friends.is_empty());
+        assert!(!dir.join("amigos.json").exists());
+
+        let has_backup = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().starts_with("amigos.json.corrupto-"));
+        assert!(has_backup);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backup_export_and_import_preserves_identity_and_friends() {
+        let dir = temp_dir("backup_src");
+        let dst = temp_dir("backup_dst");
+        let key = SecretKey::generate();
+        let friend_id = SecretKey::generate().public().to_string();
+
+        let mut s = Store::default();
+        s.settings.my_name = "Dragon56YT".into();
+        s.friends.push(Friend {
+            id: friend_id.clone(),
+            name: "Colega".into(),
+            volume: 1.5,
+            muted: false,
+            selected: false,
+        });
+        let backup_path = dir.join("WalkieRust_backup_test.json");
+        s.export_backup_to(&backup_path, &key).unwrap();
+
+        let (restored, restored_key) = Store::import_backup_from(&backup_path, &dst).unwrap();
+        assert_eq!(restored_key.public(), key.public());
+        assert_eq!(restored.settings.my_name, "Dragon56YT");
+        assert_eq!(restored.friends.len(), 1);
+        assert_eq!(restored.friends[0].id, friend_id);
+
+        // Un archivo corrupto debe rechazarse sin panics
+        let bad = dir.join("bad.json");
+        std::fs::write(&bad, "no json").unwrap();
+        assert!(Store::import_backup_from(&bad, &dst).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&dst);
+    }
+}

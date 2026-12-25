@@ -1,7 +1,9 @@
 [package]
 name = "walkierust"
-version = "0.2.0-dev"
+version = "0.8.0-beta4"
 edition = "2021"
+authors = ["Dragon56YT"]
+license-file = "LICENSE"
 
 [[bin]]
 name = "WalkieRust"
@@ -9,11 +11,27 @@ path = "src/main.rs"
 
 [dependencies]
 iroh = "1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "net"] }
 cpal = "0.15"
 anyhow = "1"
 bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Solo renderer-software: evita cargar drivers OpenGL/GPU (~40+ MB menos de RAM y 0 impacto en juegos).
+slint = { version = "1", default-features = false, features = ["std", "backend-winit", "renderer-software", "compat-1-2"] }
+arboard = "3"
+# Audio en Rust puro (BSD-3-Clause, sin C/C++ ni CMake ni DLLs):
+rusty-opus = "1.2.2"
+sonora = "0.3.0"
+# Ya en Cargo.lock (0 descargas extra): integridad BLAKE3 + SAS visual y PNG para portapapeles.
+blake3 = "1.8.9"
+png = "0.18.1"
+
+[build-dependencies]
+slint-build = "1"
 
 [profile.release]
 lto = true
 strip = true
+opt-level = "s"
+codegen-units = 1

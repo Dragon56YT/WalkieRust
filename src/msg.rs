@@ -1,0 +1,126 @@
+//! Mensajes entre la interfaz y la lógica: la lógica no conoce Slint.
+
+use iroh::EndpointId;
+
+/// Acciones que la interfaz pide a la lógica.
+pub enum Action {
+    AddFriend(String, String), // código, nombre
+    RemoveFriend(String),
+    RenameFriend(String, String),
+    SelectFriend(usize),
+    CreateGroup(String),       // nombre; miembros = amigos seleccionados
+    DeleteGroup(String),
+    CallSelection,             // llamar a los amigos seleccionados
+    CallFriend(String),        // llamar a un amigo concreto con 1 clic
+    CallGroup(String),
+    Accept,
+    Reject,
+    Hangup,
+    SendChat(String),
+    CopyText(String),
+    SetFriendVolume(EndpointId, f32), // 0..2
+    ToggleFriendMute(EndpointId),
+    ToggleMicMute,
+    ToggleDeafen,
+    SetMicMode(u8),
+    SetThreshold(f32), // 0..1
+    SetMyName(String), // miniperfil local
+    SetAec(bool),      // cancelación de eco (altavoces)
+    SetNsLevel(u8),    // supresión de ruido: 0 off, 1 suave, 2 media, 3 alta
+    SetNsMix(f32),     // mezcla wet/dry 0..1
+    SetMicGain(f32),   // ganancia de micro 0..2
+    SetMasterVol(f32), // volumen general de la llamada 0..2
+    SetDnd(bool),      // modo "No molestar"
+    SetPttTail(u16),   // cola al soltar PTT (0..400 ms)
+    CaptureHotkey(usize), // 0 ptt, 1 silenciar, 2 ensordecer
+    ClearHotkey(usize),
+    SetDevices(Option<String>, Option<String>),
+    ToggleMicTest,
+    SetSounds(f32),
+    SetTestLoss(u8), // 0, 5, 15 % pérdida simulada en prueba de micro
+    QuickDiag,       // diagnóstico rápido (red, audio, RAM)
+    SaveReport,
+    ExportBackup,    // copia de seguridad en Descargas (amigos + identidad)
+    ImportBackup,    // restaura la copia más reciente desde Descargas
+    // Beta 2: salas con código y añadir amigo desde llamada
+    CreateRoom,
+    RegenerateRoomCode,
+    ToggleRoomLock,
+    JoinRoom(String),
+    PasteAndJoin,
+    ApproveRoomReq(EndpointId),
+    RejectRoomReq(EndpointId),
+    KickPeer(EndpointId),
+    TransferHost(EndpointId),
+    SendFriendReq(EndpointId),
+    AcceptFriendReq(EndpointId),
+    DeclineFriendReq(EndpointId),
+    // Beta 3: utilidades, archivos e imágenes P2P
+    SetPreventSleep(bool),
+    SetRememberMute(bool),
+    SetMaxFileMb(u32),
+    TestOutputTone,
+    SendClipboardImage,
+    PickAndSendFile,
+    CancelTransfer(u64),
+    OpenDownloadsFolder,
+    // Beta 4: interfaz MAREA, bandeja, overlay y comodidad
+    MuteAllPeers(bool),
+    SetConfirmLeave(bool),
+    SetJoinLeaveSounds(bool),
+    SetMuteNotesInCall(bool),
+    SetCloseToTray(bool),
+    SetOverlayEnabled(bool),
+    SetShowTooltips(bool),
+    SetChatPrefs(bool, f32),
+    ResetSettings,
+    PttDown,
+    PttUp,
+    Shutdown,        // cierre limpio de la app: envía Q1 antes de salir
+}
+
+/// Eventos que la lógica/envío envían a la interfaz.
+pub enum UiEvent {
+    MyCode(String),
+    Status(String),
+    Note(String, bool), // texto, fuerte (naranja)
+    Incoming(bool, String, usize), // mostrar, quién llama, cuántos somos
+    CallStarted,
+    CallEnded,
+    Chat { from: String, text: String, mine: bool },
+    ChatCleared,
+    Friends,  // recargar la lista de amigos
+    Groups,   // recargar la lista de grupos
+    ClearAddInputs, // limpiar cajas de añadir amigo solo si fue bien
+    FillAddCode(String),
+    RoomInfo {
+        active: bool,
+        is_host: bool,
+        locked: bool,
+        code: String,
+    },
+    RoomReqs(Vec<(String, String)>),   // (id, nombre) pendientes de aprobar
+    FriendReqs(Vec<(String, String)>), // (id, nombre) solicitudes de amigo
+    RoomAwaiting(bool, String),        // esperando aprobación del anfitrión
+    Transfer {
+        id: u64,
+        name: String,
+        kind: String,
+        sent: u64,
+        total: u64,
+        done: bool,
+        failed: bool,
+        incoming: bool,
+    },
+    ChatFile {
+        from: String,
+        name: String,
+        size_txt: String,
+        kind: String,
+        path: String,
+        mine: bool,
+    },
+    Hotkey(usize, String),
+    SettingsReset,
+    Screen(i32), // 0 amigos, 1 llamada, 2 ajustes
+}

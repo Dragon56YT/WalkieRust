@@ -1,0 +1,36 @@
+WalkieRust — Licencia de Atribución y Uso No Comercial (Dragon56YT)
+Copyright (c) 2026 Dragon56YT. Todos los derechos reservados.
+
+1. AUTORÍA Y CRÉDITOS OBLIGATORIOS
+   El autor y titular original de este proyecto es Dragon56YT.
+   Toda persona que utilice, copie, estudie, compile, modifique, distribuya o
+   haga un fork (derivado) de este código, total o parcialmente, DEBE:
+     a) Dar crédito claro y visible a Dragon56YT como autor original.
+     b) Mantener intactos este archivo LICENSE, los avisos de copyright y los
+        créditos visibles dentro del código fuente y de la interfaz de la app.
+     c) Indicar de forma clara qué cambios ha realizado respecto al original.
+
+2. PROHIBICIÓN DE USO COMERCIAL SIN PERMISO
+   Queda estrictamente prohibido cualquier uso comercial de este software, sus
+   binarios, su código fuente o cualquier obra derivada (incluyendo venta,
+   suscripciones, monetización mediante anuncios, distribución como producto de
+   pago o uso integrado en servicios comerciales) sin autorización previa,
+   expresa y por escrito de Dragon56YT.
+
+3. PROHIBICIÓN DE ELIMINAR CRÉDITOS O SUPLANTAR AUTORÍA
+   Nadie está autorizado a eliminar, ocultar, minimizar, renombrar ni sustituir
+   el nombre "Dragon56YT" ni este aviso de licencia bajo ningún pretexto,
+   excusa o afirmación de ser el autor, coautor, propietario o colaborador.
+   Cualquier excepción sobre autoría o licencia solo será válida si existe un
+   documento público o firma verificable emitida directamente por la cuenta
+   oficial de Dragon56YT.
+
+4. SIN GARANTÍA
+   Este software se proporciona "tal cual", sin garantías de ningún tipo,
+   expresas ni implícitas. En ningún caso el autor será responsable de daños
+   derivados del uso o imposibilidad de uso del software.
+
+5. COMPONENTES DE TERCEROS
+   Las dependencias de terceros incluidas a través de Cargo (como iroh, slint,
+   cpal, rusty-opus, sonora, tokio, etc.) conservan sus propias licencias
+   originales. Esta licencia aplica únicamente al código original de WalkieRust.

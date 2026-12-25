@@ -1,97 +1,244 @@
-# WalkieRust (v.Dev): instrucciones para cualquier IA
+# WalkieRust (v0.3.0-dev): guía técnica para cualquier IA
 
-## PRIORIDAD ABSOLUTA (manda sobre todo lo demás)
-1. Latencia mínima y sin cortes. 2. Consumo mínimo. Ninguna función se acepta si los empeora sin que Alejandro lo apruebe.
-- Objetivo: menos de 40 ms añadidos por la app (boca a oído, sin contar la red). Medirlo, no suponerlo.
-- Escrito en src/jitter.rs (comprobar): buffer adaptativo, deriva, MMCSS, envío aparte. Protocolo de audio: [0, seq u32, 240 bytes PCM].
-- Pendiente antes de la fase 3: búfers WASAPI de baja latencia (IAudioClient3), hilo de audio con prioridad MMCSS, buffer circular sin bloqueos ni reservas de memoria, jitter buffer adaptativo (sustituye el tope fijo de 80 ms, que puede acumular retraso), corrección de deriva de reloj, audio fuera del bucle general de Tokio.
-- Cada filtro (ruido, eco) debe medir su coste y poder apagarse.
+> Este archivo está escrito para las IAs que desarrollan el proyecto.
+> El seguimiento legible para Alejandro está en `PROGRESO.md` (mantener ambos sincronizados).
 
-## Reglas (leer antes de tocar nada)
-1. Lee este archivo, PROGRESO.md y el código.
-2. El usuario (Alejandro) no instala compiladores: todo se compila en GitHub Actions y él descarga el .exe. Habla en español.
-3. Haz una tarea cada vez. No avances de fase hasta que la anterior compile. Antes de la fase 3 es obligatoria una prueba real con un amigo (decisión de Alejandro).
-4. No digas que algo funciona si no se ha compilado o probado.
-5. Al terminar, actualiza PROGRESO.md (casillas, barra, historial con fecha y modelo). Marca [x] solo lo comprobado.
-6. No cambies decisiones de este plan sin preguntarle.
+## PRIORIDAD ABSOLUTA (GRABADA A FUEGO — los dos átomos de WalkieRust)
+Esta app nace porque **Discord consume una barbaridad de RAM y tiene demasiada latencia**. Toda decisión técnica se juzga primero por estos dos átomos:
+1. **RAM ridículamente baja** (sensación de tener la calculadora abierta: no malgastar megas en drivers GPU, runtimes pesados, cachés inútiles ni polling). **En reposo/minimizada: consumo mínimo real (liberar working set, 0 animaciones, 0 refrescos de UI, 0 % impacto en FPS del juego).**
+2. **Latencia extremadamente baja y sin cortes** (boca a oído lo más cerca posible del mínimo físico del hardware).
+Ninguna función se acepta si empeora cualquiera de los dos sin que Alejandro lo apruebe.
 
-## Producto
-App de llamadas de voz para jugar. Solo Windows por ahora (quizá móvil o web después). Consumo mínimo y latencia baja. P2P, sin servidor propio ni pagos. Se abre solo cuando él quiere. 2-4 personas normalmente, máximo 10. Algún amigo usa altavoces.
+- **Objetivo de latencia:** < 40 ms añadidos por la app (idealmente bajar aún más en Beta con `IAudioClient3`). **Medirlo, no suponerlo.**
+- **Objetivo de RAM y CPU (medir, no suponer):** CPU < 2 % en llamada de 4, ~0 % en reposo/minimizada; **medido en v0.4.0-alfa-dev (25/12/2026, con Opus + AEC3 en Rust puro): abierta `33,4 MB` WS / `10,1 MB` privada; minimizada `6,0 MB` WS (0,000 s CPU en 2 s); `.exe` `18,1 MB`.** Tope duro en llamada: < 80 MB.
+- **Arranque instantáneo:** estamos en Rust; el código de amigo debe aparecer en **< 100 ms** (se calcula en local desde `identidad.key`, nunca esperar a `endpoint.online()` para mostrarlo).
+- **Audio de baja latencia (reparto por etapas):** búfers WASAPI de baja latencia (`IAudioClient3`), prioridad MMCSS (`Pro Audio`), buffers circulares SPSC sin bloqueos ni reservas en callbacks, jitter buffer adaptativo real (no tope fijo que acumula retraso), corrección suave de deriva de reloj, audio fuera del bucle general de Tokio.
+- **Cada filtro de audio (eco, ruido, etc.)** debe medir su coste real y poder apagarse por completo (coste 0 cuando está apagado).
 
-## Técnica
-- Rust estable. Red: iroh 1.x (QUIC, preset N0, repetidores públicos sin garantías). Audio: cpal (WASAPI).
-- Interfaz: Slint (revisar su licencia gratuita). Sin Electron ni webview.
-- Separar en módulos: net, audio, friends, call, chat, ui. La lógica no depende de la interfaz (para portar a móvil).
-- Nada de bloquear ni reservar memoria de más dentro de los callbacks de audio (el código de fase 1 aún lo hace; corregir en fase 2 con un buffer circular).
-- Objetivos (medir, no suponer): CPU < 2 % en llamada de 4, RAM < 80 MB.
+## Decisiones cerradas por Alejandro (no volver a preguntar ni cambiar sin permiso)
+- **Cancelación de eco (AEC):** va en **Alfa** (un amigo usa altavoces).
+- **Salas con código (sin ser amigos):** va en **Beta**.
+- **Overlay sobre el juego:** va en **Beta**.
+- **Compartir pantalla / vídeo:** SÍ se incluye, al **final de la Beta** (de las últimas funciones de Beta, con 0 coste de CPU/RAM/latencia cuando no está activo).
+- **Encriptación y seguridad reforzada:** va en **Beta** (`iroh` ya cifra QUIC/TLS 1.3 de extremo a extremo; en Beta se audita, se añade verificación de huella/identidad, protección reforzada de `identidad.key` y se muestra el estado E2E en la interfaz).
+- **Interfaz actual:** se **mantiene tal cual en Dev y Alfa** (simple, sin terminal, suficiente para ir probando). En **Beta** se hace un **remake completo desde cero** (presentar primero 2-3 propuestas visuales a Alejandro para que elija).
+- **Cierre de Dev:** es obligatoria una **prueba real con un amigo en otra casa**.
+- **Plataforma:** solo Windows por ahora (dejar la lógica desacoplada de la UI para poder portar a móvil o web en el futuro).
+- **Modelo:** P2P, sin servidor propio ni pagos. Se abre solo cuando el usuario quiere (no inicio con Windows).
+- **Tamaño de llamada:** normalmente 2-4 personas, máximo 10 en malla completa.
 
-## Fase 1: voz entre dos PCs (hecha, falta probar)
-PCM 16 bit mono 24 kHz, datagramas de 5 ms, byte 0 = tipo (0 audio, 1 ping, 2 pong). Buffer de recepción máx. 80 ms. Código de sesión aleatorio en cada arranque. Sin control de acceso: quien tenga el código puede llamar.
-Hecho cuando: compila, se oyen en redes distintas y se anota el ping.
+## Reglas de trabajo (leer antes de tocar nada)
+1. Lee `PLAN.md`, `PROGRESO.md` y el código afectado antes de editar.
+2. Alejandro **no instala compiladores**: todo se compila en GitHub Actions (Windows) y él descarga el `.exe` (idealmente desde GitHub Releases, sin cuenta). Habla siempre en español.
+3. Haz **una tarea cada vez**. No avances de etapa hasta cumplir su criterio de cierre.
+4. **No digas que algo funciona si no se ha compilado o probado** en el entorno correspondiente.
+5. No hagas cambios estéticos en `ui/app.slint` durante Dev ni Alfa (solo controles mínimos funcionales si una tarea lo exige).
+6. Añade pruebas automáticas (`cargo test`) para cada módulo de lógica pura o protocolo que toques/arregles.
+7. Al terminar cada tarea, actualiza `PROGRESO.md` (casillas, barra, historial con fecha y modelo). Marca `[x]` **solo** lo comprobado.
+8. No cambies decisiones de este plan ni metas funciones de "Descartado" sin preguntarle a Alejandro.
 
-## Fase 2: amigos y grupos
-Hecho en consola (v0.2.0-dev): identidad, amigos, llamadas en malla. Falta: Opus y jitter buffer (sigue en PCM 24 kHz) y avisos claros de rechazo.
-- **Opus**: crate `opus`, 48 kHz mono, tramas de 10 ms, ~48 kbps, FEC activado. Cabecera con número de secuencia. Jitter buffer adaptativo (20-80 ms) que reordena y disimula pérdidas.
-- **Identidad**: guardar la SecretKey de iroh en %APPDATA%\WalkieRust. El código de amigo es el EndpointId. Nunca mostrar ni subir la clave secreta.
-- **Amigos**: JSON local (nombre, id, volumen). Añadir, renombrar, borrar. Rechazar conexiones de ids que no estén en la lista.
-- **Llamadas**: mensajes de control por un stream QUIC fiable (invitar, aceptar, rechazar, colgar, lista de participantes). Malla completa: cada participante conecta con todos. Selección múltiple en la lista y botón Llamar. Si un invitado no conoce a otro, el anfitrión envía los ids y solo se aceptan durante esa llamada.
-- Solo se reciben llamadas con la app abierta (puede estar en la bandeja).
+## Arquitectura y estado técnico actual
+- **Lenguaje / red:** Rust estable. `iroh` 1.x (QUIC/TLS, preset `N0`, repetidores públicos sin garantías de latencia ni ancho de banda). Audio: `cpal` (WASAPI en Windows).
+- **Interfaz:** `slint` solo con `renderer-software` en Dev (sin OpenGL/GPU: baja la RAM de `108 MB` WS / `82 MB` privada a `33 MB` WS / `9,8 MB` privada y minimizada a **`6,0 MB` WS**; 0 impacto en GPU/FPS del juego). Reevaluar en Beta si hace falta aceleración gráfica puntual.
+  - *Nota de licencia:* revisar antes de la 1.0 si aplica Royalty-Free o GPLv3 según cómo se distribuya (uso personal/open-source vs binario cerrado).
+- **Cifrado:** `iroh` (QUIC/TLS) cifra de extremo a extremo (incluyendo tráfico por repetidor). No es WebRTC: no aplica DTLS-SRTP ni TURN.
+- **Identidad y datos:** `SecretKey` en `%APPDATA%\WalkieRust\identidad.key`; el código de amigo es el `EndpointId`. **Nunca mostrar, loguear ni subir la clave.** Amigos, grupos y ajustes en `amigos.json`.
+- **Protocolo actual (`v0.4.0-alfa-dev`, Opus 48 kHz):**
+  - ALPN: `walkierust/alfa1`.
+  - Datagramas: `[0, seq u32 LE, opus...]` (Opus 48 kHz mono 10 ms, ~48 kbps, complejidad 5, FEC + DTX), `[4, last_seq u32 LE]` (fin de frase), `[1, ts u64 LE]` (ping), `[2, ts u64 LE, rx_frames u32 LE]` (pong + contador "te reciben").
+  - Streams uni de control: `I1 lista`, `J1`, `R1`, `B1`, `V1`, `Q1` (despedida limpia), `N1 nombre` (miniperfil), `A1 id`, chat `[3, len u16 LE, utf8]`.
+- **Separación de módulos:** actual `audio`, `call`, `friends`, `hotkeys`, `jitter`, `msg`, `net`, `sounds`, `spsc`, `state`, `ui`.
+  - *Mejora recomendada (Dev/Alfa):* extraer `protocol.rs` (codificación/decodificación de paquetes y saludos, con tests unitarios) y, más adelante, separar `chat.rs` / `report.rs` de `call.rs` (hoy `call.rs` tiene 751 líneas mezclando todo).
 
-## Fase 3: audio y controles
-Cadena del micro, en este orden: captura 48 kHz > cancelación de eco > supresión de ruido > ganancia > puerta de voz o pulsar > Opus.
-- **Eco**: AEC3 de WebRTC (crate `webrtc-audio-processing`; comprobar primero que compila en Windows, si no, proponer alternativa). Referencia = la mezcla que sale por los altavoces. Interruptor para desactivarlo.
-- **Ruido**: crate `nnnoiseless` (tramas de 480 muestras). Interruptor.
-- **Modos de micro**: abierto, por voz (umbral ajustable, 200 ms de cola), pulsar para hablar.
-- **Atajos**: globales, que funcionen con el juego delante (crate `global-hotkey`; pulsar para hablar necesita detectar al soltar). Silenciar micro y silenciar todo. Configurables.
-- **Volumen**: micro 0-200 %, cada amigo 0-200 %, con limitador en la mezcla.
-- Selector de micro y salida; si se desconecta uno, pasar al predeterminado.
-- Ping y aviso de conexión directa o por repetidor, por persona.
+## Fallos reales confirmados en el código (por lectura, sin compilar aún)
 
-## Fase 4: diseño y chat
-- Estilo walkie-talkie moderno: fondo grafito #1C1D20, paneles #26282C, texto #EDEDED, un solo acento naranja #FF7A1A. Botones grandes, anillo naranja en quien habla, sin neón.
-- Pantallas: amigos (con botón Llamar), llamada (participantes, volumen, ping, silenciar, colgar, chat) y ajustes.
-- Minimizar a la bandeja. No redibujar si nada cambia.
-- **Chat**: solo texto por stream fiable, máx. 2000 caracteres, botón de copiar, solo en memoria; se borra al colgar.
+### Audio (`src/audio.rs`, `src/jitter.rs`, `src/main.rs`, `src/spsc.rs`)
+- `main.rs:46-48`: `set_devices` solo se llama si `input.is_some() || output.is_some()`. Con dispositivos predeterminados `rebuild` **nunca arranca** y no existen streams.
+- `audio.rs:193-256`: el micro se abre siempre (no solo en llamada o prueba de micro). Además, si falla abrir el micro (`rebuild` sale con `?` en línea 184/211), **tampoco se abre la salida** (no se oye el timbre ni a los amigos).
+- `audio.rs:239`: el `Resampler` de salida se recrea en **cada callback** → chasquidos constantes.
+- `audio.rs:270-285`: en `sender`, `have` se reinicia a 0 en cada iteración del bucle mientras `chunk` se conserva parcialmente → **descarta muestras** cada vez que `ring_in` se vacía.
+- `audio.rs:334`: `mixer` llena hasta `AHEAD * 2` = ~80 ms en `ring_out` antes de dormir.
+- `audio.rs:294-296` y `340-354`: `sender` mete audio ya remuestreado a 24 kHz en `test_ring` y `mixer` **lo remuestrea otra vez** → prueba de micro acelerada/distorsionada.
+- `audio.rs:358-364`: cuando `test` está apagado, `mixer` vacía `test_ring` en bucle aunque debería no escribirse en `sender`.
+- `audio.rs:186, 224`: falla si el dispositivo no entrega `f32` (no soporta `i16`/`u16`/`f64`).
+- `audio.rs:158-165`: si se desconecta **solo** el micro o **solo** la salida, resetea **ambos** a `None`.
+- `audio.rs:312` y `jitter.rs:11`: reserva `Vec` en heap cada 5 ms (200 allocs/s al enviar, + 200 allocs/s por participante en `BTreeMap<u32, Vec<f32>>`).
+- `audio.rs:386`: limitador duro (`clamp(-1.0, 1.0)`) → distorsión digital desagradable si dos personas hablan fuerte a la vez.
+- `audio.rs:105` y `main.rs:108`: dos hilos distintos tienen el mismo nombre `"voz"`.
+- `jitter.rs:57-63`: cualquier silencio (PTT suelto o pausa por voz) entra como underrun, sube `cuts` y aumenta `target` hasta 80 ms.
+- `jitter.rs:73-79`: deriva de reloj descarta una trama entera de golpe (5 ms → clic audible). Comparación `seq < self.next` no es segura ante desbordamiento de `u32`.
+- `jitter.rs:101-121`: `Resampler` lineal sin filtro paso bajo (aliasing al bajar de 48 kHz → 24 kHz).
+- `spsc.rs:12-13`: `head` y `tail` comparten línea de caché (false sharing menor entre hilos; fácil de alinear en Beta).
 
-## 2.0 (no empezar aún)
-Efectos de sonido, música que se atenúa al hablar, moduladores de voz y atajos, mezclados en la propia llamada (sin micro virtual). La fuente de música online se decide con Alejandro, respetando las condiciones de cada plataforma.
+### Red y llamadas (`src/net.rs`, `src/call.rs`, `src/friends.rs`, `src/hotkeys.rs`, `src/ui.rs`)
+- **CRÍTICO (`net.rs:203` vs `304`):** `conn_task` y `ping_loop` usan cada uno su propio `Instant::now()`. Al calcular el ping en `PONG` (`net.rs:269`), resta dos relojes distintos → **el ping está roto** (suele marcar 0 ms).
+- **CRÍTICO (`call.rs:648-650` vs `465`):** durante `recon`, `handle_tick` marca `J1` **sin añadir `id` a `st.pending`**. Cuando llega `DialedOk`, `st.pending.get(&id)` es `None` y **cierra su propia reconexión**.
+- **CRÍTICO (`call.rs:353-354, 504-505, 515-516`):** `R1` y `B1` se envían con `tokio::spawn` y se llama a `close_conn` al instante → se pierden.
+- **CRÍTICO (`call.rs:521-527`):** al reconectar (`Hello::Join`), nunca se borra `id` de `ctx.recon` → sigue marcando cada 2 s durante 30 s y luego dice que se perdió la conexión.
+- **CRÍTICO (`call.rs:564-575`):** colgar no envía despedida → el otro lado siempre lo trata como caída y reintenta 30 s.
+- **CRÍTICO (`call.rs:162-173, 186-193, 552-559`):** al invitar a un 3.º en mitad de llamada, si un participante ya existente tiene `EndpointId < nuevo`, **ninguno de los dos marca al otro** (fallo de malla).
+- **SEGURIDAD (`call.rs:560-563` y `net.rs:179`):** `NetEvent::Chat` no comprueba que el remitente sea amigo ni que esté en la llamada → cualquiera puede inyectar mensajes.
+- `net.rs:295`: `voice_thread` mantiene `peers.lock()` mientras llama a `send_datagram`, compitiendo con el mezclador de audio.
+- `net.rs:239`: un único stream uni fallido hace `break` y tira toda la conexión.
+- `net.rs:13`: `V1` nunca se envía; distinto ALPN da error genérico de conexión en vez de "versión incompatible".
+- `call.rs:21-22`: `DIAL_TIMEOUT` (15 s) y `RING_TIMEOUT` (60 s) desalineados.
+- `call.rs:723`: `informe_YYYYMMDD.txt` sobrescribe informes del mismo día (falta `HHMMSS`).
+- `friends.rs:89-93`: si `amigos.json` está corrupto, carga una lista vacía y el siguiente `save()` **borra todos los amigos** (no hace escritura atómica `.tmp`).
+- `hotkeys.rs:98-104`: al capturar tecla, registra globalmente todas las letras/F1-F12/Espacio/Tab/Intro (secuestra el teclado, sin cancelar con `Esc`). Además `global-hotkey` usa `RegisterHotKey`, que **consume la tecla** y no llega al juego/chat.
+- `ui.rs:275, 382-383`: refresca y reemplaza todo el `ModelRc` de dispositivos cada 3 s aunque no cambie (resetea desplegables abiertos); `on_set_input`/`output` selecciona por índice en lugar de nombre.
+- `ui.rs:237` y `audio.rs:167, 283, 335` y `hotkeys.rs:94`: bucles de sondeo constantes incluso en reposo (50–150 ms, y 1–2 ms en hilos de audio).
 
-## Quién hace qué
-Orientativo, por dificultad; no son pruebas comparativas.
+---
 
-| Tarea | Modelo recomendado |
-|---|---|
-| Opus, jitter buffer, eco, protocolo de grupo | Claude; si no hay mensajes, GLM 5.3 en pasos pequeños |
-| Amigos, ajustes, atajos, volumen, ping, chat | GLM 5.3 o Claude |
-| Interfaz en Slint | GLM 5.3, Claude o Gemini |
-| Errores de compilación | Cualquiera, con el log completo |
-| Revisar cada fase antes de cerrarla | Claude, si es posible |
+# Hoja de ruta
+Etapas: **Dev** (no se puede usar) > **Alfa** (se usa, incompleta) > **Beta** (funciona bien + interfaz final) > **1.0** (completa) > **Posteriores**.
+El orden dentro de cada etapa es el orden de trabajo.
+Marcas: `[NUEVO]` idea añadida; `[MEJORA]` idea existente rediseñada/afinada; `[MOVIDO]` cambiada de etapa respecto al plan previo.
 
-Gemini (Helium): empezar por tareas pequeñas y aisladas y revisar el resultado.
+## Dev (0.3.x): que compile, que suene bien y que no pierda datos
+No tocar el diseño estético de la interfaz.
 
-## Ampliación de funciones (pedida por Alejandro)
-Todas respetan la PRIORIDAD ABSOLUTA.
+1. **GitHub Actions + `cargo test`:** compilar en Windows y añadir pruebas unitarias (`Resampler`, `Jitter`, `protocol.rs`). Cada fallo arreglado añade su test cuando aplique.
+2. **Extraer `protocol.rs` `[NUEVO]`:** mover codificación/decodificación de datagramas y saludos desde `net.rs` con tests automáticos (incluye comparar secuencias de forma segura frente a wraparound `u32`).
+3. **Arreglar arranque de audio con dispositivos predeterminados** (`main.rs`).
+4. **Ciclo de vida correcto de micro y salida:** micro abierto solo en llamada o prueba de micro; salida abierta para llamada, prueba o timbre. Si el micro falla, **la salida debe seguir funcionando** `[NUEVO]`. Si se desconecta un dispositivo, resetear solo ese `[NUEVO]`.
+5. **Arreglar chasquidos de `Resampler`**, conservar muestras parciales en `sender` (`have`/`chunk`), quitar doble remuestreo en prueba de micro y no escribir en `test_ring` si `ctl.test == false`.
+6. **Bajar búfer fijo de `mixer`** (`AHEAD * 2` → objetivo bajo medible, evitando acumulación de ~80 ms) y añadir **soft-clipper** suave en vez de `clamp` duro `[NUEVO]`.
+7. **Corregir `Jitter`:** no contar silencios como cortes (añadir flag `fin de frase` / marcador en cabecera o detección limpia de silencio `[MEJORA]`), no descartar tramas enteras de golpe por deriva, y quitar `Vec` por trama cuando sea sencillo.
+8. **Admitir formatos de dispositivo distintos de `f32`** (`i16`, `u16`, `f64`).
+9. **Arreglar ping roto (`net.rs:203` vs `304`)** usando un único origen monotónico de tiempo (o enviando el timestamp en el payload y guardándolo en la conexión) `[NUEVO]`.
+10. **Guardado seguro mínimo de `amigos.json` `[MOVIDO de Beta]`:** escritura atómica (`.tmp` → rename) y no sobrescribir nunca un archivo dañado (renombrar a `.corrupto` y avisar). Evita perder amigos durante las pruebas.
+11. **Log automático + `panic hook` + nombres de hilo únicos** (sin claves ni IPs); timestamp `HHMMSS` en `informe_YYYYMMDD_HHMMSS.txt` `[MEJORA]` e incluir el log y tipo de ruta `iroh` (directo vs repetidor) `[NUEVO]` en "Guardar informe".
+12. **Sin ventana negra de consola en release `[MOVIDO de Alfa]`:** `#[cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (los errores/panics ya quedan en el log del paso 11).
+13. **Publicar `.exe` en GitHub Releases** con nombre claro (`WalkieRust-v0.3.x-dev.exe`), para que el amigo descargue sin cuenta de GitHub. Recortar features innecesarias de `tokio` si reduce tiempo de compilación/tamaño `[NUEVO]`.
+14. **Prueba real con un amigo en otra casa.**
 
-**Fase 2 (llamadas fiables)**
-- Reconexión automática si se corta, durante 30 s, sin volver a llamar.
-- Invitar a alguien con la llamada en curso.
-- Aviso claro si el otro tiene una versión incompatible, rechaza, está ocupado o no contesta.
+**Cierre de Dev:** dos PCs en casas distintas hablan 10 minutos, se entienden sin chasquidos ni cortes raros, y el ping y el informe muestran datos reales.
 
-**Fase 3 (audio y pruebas)**
-- Prueba de micro (oírse a uno mismo) y medidor de nivel.
-- Aviso "estás silenciado" si habla con el micro apagado.
-- Ensordecer (silenciar todo) con atajo.
-- Botón "Guardar informe": versión, dispositivos, ping, búfer y cortes en un .txt para pasarlo a una IA. Sin claves ni IPs.
+## Alfa (0.4–0.6): usable con amigos y altavoces
+Mantener la interfaz actual (solo añadir controles mínimos: eco, prueba en solitario, indicador de fallo de envío si hace falta).
 
-**Fase 4 (comodidad)**
-- Grupos guardados: llamar a "squad" con un clic.
-- Estado de amigos: conectado, en llamada, no molestar (solo consulta directa, sin servidor propio).
-- Tono de llamada y sonidos de entrar/salir, con volumen propio.
-- En el chat, detectar códigos de sala y copiarlos con un clic.
-- Indicador de calidad y de conexión directa o por repetidor.
+1. **Arreglar protocolo y máquina de estados de llamada:**
+   - Garantizar envío de `R1`/`B1` (flush/espera breve antes de cerrar conexión) y añadir mensaje explícito de despedida (`BYE` / `Q1`) para distinguir colgar de caída.
+   - Arreglar reconexión (`recon` → añadir a `st.pending` y limpiar `recon` al completar `Hello::Join`).
+   - Arreglar malla al invitar a un 3.º en mitad de llamada (`Announce` + regla clara de quién marca a quién).
+   - Autenticar `NetEvent::Chat` (solo aceptar de participantes activos / permitidos).
+   - Corregir `conn_task` para que un stream uni malo no tire la conexión entera.
+   - Evitar que `voice_thread` retenga `peers.lock()` durante `send_datagram`.
+   - Negociación explícita de versión (`V1` o mensaje claro en error de ALPN) `[MEJORA]`.
+   - Alinear `DIAL_TIMEOUT` y `RING_TIMEOUT`.
+2. **Opus 48 kHz mono (tramas de 10 ms) + cabecera con flags `[MEJORA]`:**
+   - En la mayoría de PCs (48 kHz) **desaparece el remuestreo entero** (adiós aliasing, menos CPU y latencia).
+   - **Librerías candidatas (investigación open-source):** probar primero Opus en **Rust puro** (`rusty-opus` / `opus-pure` / `opus-rs`: 0 CMake, 0 toolchain C en Windows, compilación trivial) frente a `audiopus` estático (`libopus`, requiere CMake). Elegir el que dé mejor calidad, menor CPU y soporte de FEC/PLC en 10 ms.
+   - Empezar en **10 ms** (~48 kbps, objetivo baja latencia); **medir** frente a 20 ms en pérdida simulada antes de fijarlo.
+   - **FEC adaptativo** (activarlo cuando hay pérdida > 1-2 %, no siempre) y DTX / flag `fin de frase` `[MEJORA]`.
+   - PLC nativo de Opus cuando falta un paquete (sustituye los ceros con clic).
+   - Subir ALPN y asegurar aviso claro si el otro usa versión antigua.
+3. **Cancelación de eco (AEC3) en Alfa (decisión cerrada):**
+   - Interruptor claro ("Uso altavoces" / activar AEC) **apagado por defecto** para que quien usa auriculares pague 0 CPU y 0 ms `[MEJORA]`.
+   - Referencia = mezcla real de salida sincronizada en **48 kHz** con medición/estimación de retardo entre salida y entrada.
+   - **Cambio clave (investigación open-source):** usar **[`sonora-aec3`](https://github.com/dignifiedquire/sonora)** (o `sonora`, **BSD-3-Clause, Rust puro** — port de WebRTC AEC3 ya usado por `iroh-live`) en lugar de `webrtc-audio-processing` (C++, problemático en Windows). Benchmarks oficiales en 48 kHz mono 10 ms: ~13 µs (1,24× el C++ oficial). Además incluye NS + AGC2 + high-pass filter si en Beta compensa unificarlos frente a `nnnoiseless`.
+   - Comprobar en Windows cuánto suma al tamaño del `.exe` y RAM (manteniendo la prioridad de RAM ridícula). Plan B ligero si infla demasiado: `fdaf-aec` (Rust puro).
+4. **Miniperfil local (tu nombre visible) `[NUEVO]`:** poder elegir tu propio nombre (sin servidor ni cuentas), que se envía en el saludo/anuncio para que al llamar o unirte a una sala vean tu nombre real en vez de 8 letras del código (si el otro no te tiene guardado o te añade por primera vez).
+5. **Indicador "te reciben" sin paquetes extra `[MEJORA]`:**
+   - Añadir contador de tramas recibidas en el `PONG` que ya viaja cada 2 s (0 paquetes extra).
+   - Mostrar aviso **solo** si tú estás hablando (no silenciado) y llevas > 2-3 s sin que el otro reciba voz tuya.
+5. **Seguir el cambio de dispositivo predeterminado de Windows en llamada** + corregir `ui.rs` para elegir dispositivos por nombre (no índice) y no reconstruir el `ModelRc` si la lista no cambió `[NUEVO]`.
+6. **Atajos en Windows que NO roben la tecla + botones laterales de ratón `[MEJORA + MOVIDO]`:**
+   - Sustituir `global-hotkey` (`RegisterHotKey`) por mecanismo pasivo en Windows (hook `WH_KEYBOARD_LL` / `WH_MOUSE_LL` o `GetAsyncKeyState` de solo lectura) que **no consuma la tecla** (el juego y el chat la siguen recibiendo).
+   - Soportar desde ya modificadores, `F13-F24` `[NUEVO]` y botones laterales de ratón (`Mouse4`/`Mouse5`) — es el mismo código en Windows, así no se rehace en Beta.
+   - Captura de teclas segura (solo con foco en Ajustes y cancelable con `Esc`; nunca bloquear todas las teclas globalmente).
+   - Documentar riesgo/compatibilidad con antitrampas (solo lectura pasiva, estilo Discord/Mumble/TeamSpeak; nunca inyección).
+7. **Sonidos y ergonomía de voz:**
+   - Sonido propio discreto al silenciar/ensordecer/activar.
+   - Cola ajustable al soltar pulsar para hablar (ej. 0–400 ms) para no cortar la última palabra.
+   - Aviso discreto opcional si hablas > 2 s estando silenciado, y aviso en prueba de micro si el pico es casi 0 o satura `[NUEVO]`.
+8. **Prueba en solitario con simulación de mala red `[MEJORA]`:**
+   - Loopback que pasa tu voz por toda la cadena real (Opus, jitter, AEC si está activo) con presets simulados: *Limpio*, *Wifi regular (5 % pérdida + jitter)*, *Mala red (15 % pérdida)*.
+9. **Prueba de grupo de 3-4 personas:** llamada, invitar en mitad de llamada, chat, reconexión y altavoces.
+10. **Mediciones reales y diagnóstico `[MEJORA]`:** medir latencia boca a oído, CPU y RAM (en llamada y en reposo); incluirlos en el informe `.txt` y añadir un pequeño botón "Diagnóstico rápido" (red/directo/repetidor, micro vivo, salida, Hz) `[NUEVO]`.
 
-**Fase 5 (extras de juego)**
-- Overlay pequeño con quién habla (medir su efecto en FPS; apagado por defecto).
-- Susurro: hablar solo a una persona manteniendo una tecla.
-- Volumen y silencio recordados por amigo.
-- Color de acento a elegir.
+**Cierre de Alfa:** una partida entera con 3 personas, una con altavoces, sin reiniciar, con atajos funcionando dentro del juego y sin eco molesto.
+
+## Beta (0.7–0.9): dividida en 5 fases
+> Decisión de Alejandro: dividir Beta en fases pequeñas para mantener calidad, RAM ridícula y latencia mínima.
+
+### Beta 1 — Estabilidad, semáforo de calidad, chat pulido y copias de seguridad *(EN CURSO)*
+- Logger temporal `diag.rs` desactivado por defecto (solo con `WALKIERUST_DEBUG=1` → 0 disco/hilo/RAM).
+- **Supresión de ruido (`sonora` WebRTC NS + filtro paso alto)** con intensidad `OFF`/`SUAVE`/`MEDIA`/`ALTA` + mezcla `0–100 %` (0 RAM/CPU apagado).
+- **Ganancia de micro (`0–200 %`)**, **volumen maestro (`0–200 %`)** y **No molestar (`DND`)**.
+- **Semáforo de calidad por persona** (verde/amarillo/rojo) con ruta (`directo`/`repetidor`), ping, búfer, cortes, PLC y FEC.
+- **Chat pulido:** hora discreta en cada mensaje y contador de mensajes sin leer fuera de la pestaña de llamada.
+- **Exportar e importar identidad y amigos** en Descargas (con respaldo `.bak`, escritura atómica y aviso de que es secreto).
+- **Aviso nativo ligero al recibir llamada minimizado** (`FlashWindowEx` en barra de tareas de Windows).
+
+### Beta 2 — Salas con código y añadir amigo desde llamada
+- Ticket compacto `walkie://...` (base58/base32 sin caracteres ambiguos) con `EndpointId` del anfitrión + secreto aleatorio.
+- **Flujo rápido (filtrado ChatGPT):** botón *copiar invitación/código en 1 clic*, campo *Quick Join* desde cualquier pantalla, detección opcional de ticket en portapapeles (solo al enfocar la ventana, 0 polling), **panel de info de sala** (participantes, código, ruta, cifrado), **bloquear sala** y **transferir anfitrión**.
+- Anfitrión: aprueba/rechaza, expulsa, cierra sala, **regenera código** sin colgar y límite anti-spam de solicitudes pendientes. Gracia de 30 s si cae el anfitrión.
+- Añadir como amigo desde la llamada (con aceptación mutua).
+
+### Beta 3 — Ultra-baja latencia (`IAudioClient3`) y seguridad reforzada
+- `IAudioClient3` (modo compartido mínimo en Windows vía `wasapi-rs`) con fallback seguro a `cpal`.
+- Alineado de caché en `spsc.rs` y ajuste fino de deriva / evaluar `neteq` frente al `Jitter` propio.
+- **Audio/ergonomía (filtrado ChatGPT):** **Prevent Sleep** (`SetThreadExecutionState` solo en llamada, opcional), **ajustes por dispositivo** (recordar ganancia/umbral/eco por micro), **tono de prueba de salida** (reutiliza `sounds.rs`, 0 deps) y **recordar si entras silenciado**.
+- Auditoría E2E (`iroh` QUIC/TLS 1.3), protección reforzada de `identidad.key` (permisos / opción DPAPI) y **huella visual de amigo** (anti-MITM).
+
+### Beta 4 — Interfaz nueva definitiva desde cero + Bandeja + Overlay
+- **Primero:** presentar 2–3 propuestas visuales completamente distintas para que Alejandro elija.
+- Rehacer toda la UI en Slint (con salas, semáforo, DND, vol. maestro, estado E2E, `Por Dragon56YT`, 0 animaciones oculta).
+- **UI/QoL (filtrado ChatGPT):** divisoria **ajustable** llamada/chat, **chat colapsable**, recordar **tamaño/posición/monitor**, **modo compacto/foco**, **silenciar a todos** en 1 clic, **activar/desactivar sonidos de entrar/salir y avisos en llamada**, **confirmación opcional al colgar**, **elegir minimizar a bandeja vs salir (`Q1`)**, **restablecer categoría de ajustes**, **enlaces `https://` clicables** (abre navegador, sin webview), **tooltips opcionales** y errores con solución clara.
+- **Bandeja del sistema** (ocultarse junto al reloj de Windows con consumo ~0).
+- **Overlay sobre el juego** (ventana aparte click-through, solo quién habla y silenciado, auto-ocultable, atajo rápido, 0 inyección).
+
+### Beta 5 — Compartir pantalla / vídeo *(última función de Beta)*
+- P2P opcional bajo demanda (apagado por defecto, 0 coste apagado).
+- Evaluar `iroh-live` (MoQ sobre `iroh`) y `windows-capture` (Windows Graphics Capture / DXGI), aislado del canal de voz.
+
+**Cierre de Beta:** dos semanas de uso real sin fallos graves; latencia < 40 ms añadidos; CPU < 2 % en llamada de 4 (~0 % en reposo); RAM < 80 MB.
+
+## 1.0: completa y pulida
+1. **Volver a la última llamada / últimos 3-5 contactos o grupos** `[MEJORA]` (historial local mínimo de llamadas, sin historial de chat).
+2. **Primer arranque guiado:** nombre, micro, prueba rápida (verifica nivel y saturación), código de amigo.
+3. **Igualar volumen entre personas (opcional) `[MEJORA]`:** compresor/normalizador suave solo cuando hay voz (respetando el volumen manual de cada amigo).
+4. **Aviso de versión nueva `[MEJORA]`:** consulta ligera a GitHub Releases una vez al arrancar (timeout corto, sin molestar sin internet) o botón manual; botón abre la descarga.
+5. **Enlace rápido `walkie://` opcional `[NUEVO]`** para abrir invitaciones con 1 clic en Windows.
+6. **Acabado y accesibilidad (filtrado ChatGPT):** color de acento, escala de UI / tamaño de fuente, alto contraste, idioma (ES/EN si se abre código), deshacer borrado de amigo/grupo (toast 5 s), Markdown básico (`*`, `_`, `` ` ``), responder/borrar mensaje propio y buscar en el chat de la sesión.
+7. **Pulido final:** icono definitivo, README claro, revisión de licencia de Slint, checklist de pruebas en Windows limpio.
+
+## Posteriores (después de la 1.0)
+1. **Susurro a una persona** manteniendo una tecla.
+2. **Estado de amigos** (conectado, en llamada, no molestar), sin servidor.
+3. **Temas claros/personalizados y transparencia de ventana principal.**
+4. **Audio ducking en Windows** (bajar otras apps al hablar alguien vía sesiones WASAPI) y **AGC2 muy suave opcional** (`sonora`).
+5. **Imágenes/capturas ligeras en chat (opcional, bajo demanda):** pegar `Ctrl+V` / arrastrar, vista previa y guardar, con compresión y tope de RAM (borrado al colgar).
+6. **Bloques de código, editar/fijar mensaje temporal y QR de sala (si se porta a móvil).**
+7. **Ocultar IP usando solo repetidor** (opcional; avisar de peor latencia y límites de repetidores públicos de `iroh`).
+8. **Actualización automática** (obligatorio verificar firma/SHA-256 antes de ejecutar nada).
+9. **2.0 (dividido para no bloquearse) `[MEJORA]`:**
+   - **2.0a:** caja de efectos cortos/sonidos dentro del mezclador.
+   - **2.0b:** compartir música del sistema con atenuación (ducking) al hablar (evaluar WASAPI loopback, estéreo, bitrate y respeto a condiciones de la fuente).
+   - **2.0c:** moduladores de voz (último por riesgo de latencia y calidad).
+
+## Descartado (no implementar sin que Alejandro lo pida)
+- **ChatGPT #118–#123 (herramientas de desarrollo):** generador QR genérico, selector de color, JSON formatter, text diff, timestamp converter, analizador de texto. *Fuera de tema en una app de voz para jugar.*
+- **ChatGPT #83–#102 (transferencia completa de archivos):** colas subida/bajada, reanudar, preview PDF, arrastrar al escritorio, álbumes, duplicados. *Convierte WalkieRust en un cliente pesado.*
+- **ChatGPT #115 (Link Previews):** peticiones HTTP externas → fuga de IP, más RAM y riesgo de seguridad.
+- **ChatGPT #79 (editor de dibujo sobre imágenes), #5 (drag-and-drop total de widgets), #35/#69 (perfiles de audio/ajustes complejos), #56/#57 (inicio con Windows / iniciar minimizado), #109–#111/#116 (multiselección/menús contextuales pesados).**
+- Compartir archivos, reacciones, orador prioritario, puerta de ruido aparte (ya la cubre el modo "por voz"), contraseña de sala (basta secreto + aprobación), monitor de recursos en pantalla, FEC obligatorio fijo, AGC agresivo.
+
+## Referencias open-source evaluadas (25/12/2026)
+- **Usar / evaluar directamente (licencias permisivas MIT / Apache-2.0 / BSD-3-Clause):**
+  - `dignifiedquire/sonora` (`sonora-aec3`, BSD-3-Clause): WebRTC AEC3 (+ NS + AGC2) en **Rust puro** — resuelve el eco en Windows sin C++.
+  - `HEnquist/wasapi-rs`: wrappers seguros de `IAudioClient3` modo compartido baja latencia en Windows.
+  - `n0-computer/iroh-live` (MIT/Apache-2.0): audio/vídeo en tiempo real sobre `iroh` + Media over QUIC (referencia directa para compartir pantalla/vídeo en Beta).
+  - `NiiightmareXD/windows-capture`: Windows Graphics Capture / DXGI de bajo CPU (solo Windows). `CapSoftware/scap` si algún día se porta a macOS/Linux.
+  - `rusty-opus` / `opus-pure` / `opus-rs` vs `audiopus`: comparar Opus en Rust puro frente a `libopus` estático al iniciar Alfa.
+  - `neteq` (port Rust puro de WebRTC NetEq): estudiar/comparar con nuestro `Jitter` ligero (solo adoptar si mejora cortes/latencia sin disparar RAM ni CPU).
+  - `rustp2p/rustp2p`: referencia de enrutamiento P2P con datagramas QUIC.
+- **Solo estudiar algoritmos (NO copiar código sin revisar licencia):**
+  - **SonoBus**, **JackTrip** (auto queue length / buffer adaptativo por par), **Mumble** (GPLv3 — ojo si WalkieRust elige licencia distinta al abrir el código).
+
+## Quién hace qué (orientación)
+- Modelos más capaces: motor de audio (`audio.rs`, `jitter.rs`, Opus/AEC3), máquina de estados/protocolo (`call.rs`, `net.rs`, `protocol.rs`), diseño de la nueva UI y revisión de cierre de cada etapa.
+- Tareas pequeñas y aisladas (tests unitarios, correcciones puntuales, fallos de compilación con log completo): cualquier modelo.

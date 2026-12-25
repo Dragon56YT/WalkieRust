@@ -1,0 +1,1364 @@
+//! Puente entre la interfaz Slint y la lógica: recibe acciones y pinta
+//! eventos. La lógica no conoce Slint y la interfaz no conoce la red.
+//!
+//! Los modelos solo se tocan dentro del bucle de eventos (get + downcast),
+//! así que ningún dato de la interfaz cruza hilos.
+
+use crate::audio::Engine;
+use crate::friends::Store;
+use crate::msg::{Action, UiEvent};
+use crate::state::{get_f32, Peers, Recon};
+use iroh::EndpointId;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::{ChatRow, FriendRow, GroupRow, MainWindow, NoteRow, PartRow, ReqRow, XferRow};
+
+/// marcas de tiempo de los avisos, alineadas con las filas del modelo
+type NotesList = Arc<Mutex<Vec<Instant>>>;
+
+pub fn run(
+    store: Arc<Mutex<Store>>,
+    peers: Peers,
+    recon: Recon,
+    engine: Arc<Engine>,
+    actions: UnboundedSender<Action>,
+    ui_rx: Receiver<UiEvent>,
+    errs_rx: Receiver<String>,
+) {
+    let ui = MainWindow::new().expect("no se pudo abrir la ventana");
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+
+    // modelos vacíos; se rellenan por eventos y por el hilo de refresco
+    ui.set_parts(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_chat(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_notes(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_room_reqs(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_friend_reqs(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_transfers(ModelRc::new(VecModel::from(Vec::new())));
+    let notes: NotesList = Arc::new(Mutex::new(Vec::new()));
+    let call_start: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+
+    // estado inicial desde el almacén
+    {
+        let s = store.lock().unwrap();
+        ui.set_threshold(s.settings.threshold);
+        ui.set_mic_mode(s.settings.mic_mode as i32);
+        ui.set_sounds(s.settings.sounds);
+        ui.set_my_name(s.settings.my_name.clone().into());
+        ui.set_aec_enabled(s.settings.aec);
+        ui.set_ns_level(s.settings.ns_level as i32);
+        ui.set_ns_mix(s.settings.ns_mix);
+        ui.set_ns_mix_txt(format!("{} %", (s.settings.ns_mix * 100.0).round() as i32).into());
+        ui.set_mic_gain(s.settings.mic_gain * 0.5);
+        ui.set_mic_gain_txt(format!("{} %", (s.settings.mic_gain * 100.0).round() as i32).into());
+        ui.set_master_vol(s.settings.master_vol * 0.5);
+        ui.set_master_vol_txt(format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into());
+        ui.set_dnd(s.settings.dnd);
+        ui.set_prevent_sleep(s.settings.prevent_sleep);
+        ui.set_remember_mute(s.settings.remember_mute);
+        ui.set_max_file_mb(s.settings.max_file_mb as i32);
+        // Beta 4: preferencias MAREA
+        ui.set_chat_open(s.settings.chat_open);
+        ui.set_chat_width(s.settings.chat_width.clamp(220.0, 460.0));
+        ui.set_confirm_leave(s.settings.confirm_leave);
+        ui.set_join_leave_sounds(s.settings.join_leave_sounds);
+        ui.set_mute_notes_in_call(s.settings.mute_notes_in_call);
+        ui.set_close_to_tray(s.settings.close_to_tray);
+        ui.set_overlay_enabled(s.settings.overlay_enabled);
+        ui.set_show_tooltips(s.settings.show_tooltips);
+        ui.set_ptt_tail(s.settings.ptt_tail_ms as f32 / 400.0);
+        ui.set_ptt_tail_txt(format!("{} ms", s.settings.ptt_tail_ms).into());
+        ui.set_ptt_key(label(&s.settings.ptt_key));
+        ui.set_mute_key(label(&s.settings.mute_key));
+        ui.set_deafen_key(label(&s.settings.deafen_key));
+    }
+    refresh_friends(&ui, &store);
+    refresh_groups(&ui, &store);
+    refresh_devices(&ui, &engine);
+
+    // ---- acciones de la interfaz hacia la lógica ----
+    let tx = actions.clone();
+    ui.on_add_friend(move |code, name| {
+        let _ = tx.send(Action::AddFriend(code.into(), name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_remove_friend(move |name| {
+        let _ = tx.send(Action::RemoveFriend(name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_rename_friend(move |old, new| {
+        let _ = tx.send(Action::RenameFriend(old.into(), new.into()));
+    });
+    let tx = actions.clone();
+    ui.on_select_friend(move |i| {
+        let _ = tx.send(Action::SelectFriend(i.max(0) as usize));
+    });
+    let tx = actions.clone();
+    ui.on_create_group(move |name| {
+        let _ = tx.send(Action::CreateGroup(name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_delete_group(move |name| {
+        let _ = tx.send(Action::DeleteGroup(name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_call_selection(move || {
+        let _ = tx.send(Action::CallSelection);
+    });
+    let tx = actions.clone();
+    ui.on_call_friend(move |name| {
+        let _ = tx.send(Action::CallFriend(name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_call_group(move |name| {
+        let _ = tx.send(Action::CallGroup(name.into()));
+    });
+    let tx = actions.clone();
+    ui.on_accept(move || {
+        let _ = tx.send(Action::Accept);
+    });
+    let tx = actions.clone();
+    ui.on_reject(move || {
+        let _ = tx.send(Action::Reject);
+    });
+    let tx = actions.clone();
+    ui.on_hangup(move || {
+        let _ = tx.send(Action::Hangup);
+    });
+    let tx = actions.clone();
+    ui.on_toggle_mute(move || {
+        let _ = tx.send(Action::ToggleMicMute);
+    });
+    let tx = actions.clone();
+    ui.on_toggle_deafen(move || {
+        let _ = tx.send(Action::ToggleDeafen);
+    });
+    let tx = actions.clone();
+    ui.on_ptt_down(move || {
+        let _ = tx.send(Action::PttDown);
+    });
+    let tx = actions.clone();
+    ui.on_ptt_up(move || {
+        let _ = tx.send(Action::PttUp);
+    });
+    let tx = actions.clone();
+    ui.on_send_chat(move |text| {
+        let _ = tx.send(Action::SendChat(text.into()));
+    });
+    let tx = actions.clone();
+    ui.on_copy_text(move |text| {
+        let _ = tx.send(Action::CopyText(text.into()));
+    });
+    let tx = actions.clone();
+    ui.on_set_friend_volume(move |key, vol| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::SetFriendVolume(id, vol));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_toggle_friend_mute(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::ToggleFriendMute(id));
+        }
+    });
+    let tx = actions.clone();
+    let weak_mode = ui.as_weak();
+    ui.on_set_mic_mode(move |m| {
+        let m = m.clamp(0, 2);
+        if let Some(u) = weak_mode.upgrade() {
+            u.set_mic_mode(m);
+        }
+        let _ = tx.send(Action::SetMicMode(m as u8));
+    });
+    let tx = actions.clone();
+    ui.on_set_threshold(move |v| {
+        let _ = tx.send(Action::SetThreshold(v.max(0.0).min(1.0)));
+    });
+    let tx = actions.clone();
+    ui.on_set_my_name(move |name| {
+        let _ = tx.send(Action::SetMyName(name.into()));
+    });
+    let tx = actions.clone();
+    let ctl_aec = engine.ctl.clone();
+    let weak_aec = ui.as_weak();
+    ui.on_toggle_aec(move || {
+        let next = !ctl_aec.aec.load(Ordering::Relaxed);
+        let _ = tx.send(Action::SetAec(next));
+        if let Some(u) = weak_aec.upgrade() {
+            u.set_aec_enabled(next);
+        }
+    });
+    let tx = actions.clone();
+    let weak_ns = ui.as_weak();
+    ui.on_set_ns_level(move |lvl| {
+        let l = lvl.clamp(0, 3);
+        let _ = tx.send(Action::SetNsLevel(l as u8));
+        if let Some(u) = weak_ns.upgrade() {
+            u.set_ns_level(l);
+        }
+    });
+    let tx = actions.clone();
+    let weak_nm = ui.as_weak();
+    ui.on_set_ns_mix(move |v| {
+        let v = v.clamp(0.0, 1.0);
+        let _ = tx.send(Action::SetNsMix(v));
+        if let Some(u) = weak_nm.upgrade() {
+            u.set_ns_mix_txt(format!("{} %", (v * 100.0).round() as i32).into());
+        }
+    });
+    let tx = actions.clone();
+    let weak_mg = ui.as_weak();
+    ui.on_set_mic_gain(move |v| {
+        let g = (v.clamp(0.0, 1.0) * 2.0).clamp(0.0, 2.0);
+        let _ = tx.send(Action::SetMicGain(g));
+        if let Some(u) = weak_mg.upgrade() {
+            u.set_mic_gain_txt(format!("{} %", (g * 100.0).round() as i32).into());
+        }
+    });
+    let tx = actions.clone();
+    let weak_mv = ui.as_weak();
+    ui.on_set_master_vol(move |v| {
+        let mv = (v.clamp(0.0, 1.0) * 2.0).clamp(0.0, 2.0);
+        let _ = tx.send(Action::SetMasterVol(mv));
+        if let Some(u) = weak_mv.upgrade() {
+            u.set_master_vol_txt(format!("{} %", (mv * 100.0).round() as i32).into());
+        }
+    });
+    let tx = actions.clone();
+    let ctl_dnd = engine.ctl.clone();
+    let weak_dnd = ui.as_weak();
+    ui.on_toggle_dnd(move || {
+        let next = !ctl_dnd.dnd.load(Ordering::Relaxed);
+        let _ = tx.send(Action::SetDnd(next));
+        if let Some(u) = weak_dnd.upgrade() {
+            u.set_dnd(next);
+        }
+    });
+    let tx = actions.clone();
+    let weak_tail = ui.as_weak();
+    ui.on_set_ptt_tail(move |v| {
+        let ms = (v.clamp(0.0, 1.0) * 400.0).round() as u16;
+        let _ = tx.send(Action::SetPttTail(ms));
+        if let Some(u) = weak_tail.upgrade() {
+            u.set_ptt_tail_txt(format!("{ms} ms").into());
+        }
+    });
+    let tx = actions.clone();
+    ui.on_capture_key(move |which| {
+        let _ = tx.send(Action::CaptureHotkey(which.max(0) as usize));
+    });
+    let tx = actions.clone();
+    ui.on_clear_key(move |which| {
+        let _ = tx.send(Action::ClearHotkey(which.max(0) as usize));
+    });
+    let tx = actions.clone();
+    ui.on_toggle_mic_test(move || {
+        let _ = tx.send(Action::ToggleMicTest);
+    });
+    let tx = actions.clone();
+    ui.on_set_sounds(move |v| {
+        let _ = tx.send(Action::SetSounds(v.max(0.0).min(1.0)));
+    });
+    let tx = actions.clone();
+    let weak_loss = ui.as_weak();
+    ui.on_set_test_loss(move |pct| {
+        let p = pct.clamp(0, 30);
+        if let Some(u) = weak_loss.upgrade() {
+            u.set_test_loss(p);
+        }
+        let _ = tx.send(Action::SetTestLoss(p as u8));
+    });
+    let tx = actions.clone();
+    ui.on_quick_diag(move || {
+        let _ = tx.send(Action::QuickDiag);
+    });
+    let tx = actions.clone();
+    ui.on_save_report(move || {
+        let _ = tx.send(Action::SaveReport);
+    });
+    let tx = actions.clone();
+    ui.on_export_backup(move || {
+        let _ = tx.send(Action::ExportBackup);
+    });
+    let tx = actions.clone();
+    ui.on_import_backup(move || {
+        let _ = tx.send(Action::ImportBackup);
+    });
+    // Beta 2: salas con código y solicitudes de amigo
+    let tx = actions.clone();
+    ui.on_create_room(move || {
+        let _ = tx.send(Action::CreateRoom);
+    });
+    let tx = actions.clone();
+    ui.on_regen_room_code(move || {
+        let _ = tx.send(Action::RegenerateRoomCode);
+    });
+    let tx = actions.clone();
+    ui.on_toggle_room_lock(move || {
+        let _ = tx.send(Action::ToggleRoomLock);
+    });
+    let tx = actions.clone();
+    ui.on_join_room(move |code| {
+        let _ = tx.send(Action::JoinRoom(code.into()));
+    });
+    let tx = actions.clone();
+    ui.on_paste_and_join(move || {
+        let _ = tx.send(Action::PasteAndJoin);
+    });
+    let tx = actions.clone();
+    ui.on_approve_room_req(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::ApproveRoomReq(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_reject_room_req(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::RejectRoomReq(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_kick_peer(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::KickPeer(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_transfer_host(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::TransferHost(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_send_friend_req(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::SendFriendReq(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_accept_friend_req(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::AcceptFriendReq(id));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_decline_friend_req(move |key| {
+        if let Ok(id) = key.to_string().parse::<EndpointId>() {
+            let _ = tx.send(Action::DeclineFriendReq(id));
+        }
+    });
+    // Beta 3: utilidades, archivos e imágenes P2P
+    let tx = actions.clone();
+    let ctl_ps = engine.ctl.clone();
+    let weak_ps = ui.as_weak();
+    ui.on_toggle_prevent_sleep(move || {
+        let next = !ctl_ps.prevent_sleep.load(Ordering::Relaxed);
+        let _ = tx.send(Action::SetPreventSleep(next));
+        if let Some(u) = weak_ps.upgrade() {
+            u.set_prevent_sleep(next);
+        }
+    });
+    let tx = actions.clone();
+    let store_rm = store.clone();
+    let weak_rm = ui.as_weak();
+    ui.on_toggle_remember_mute(move || {
+        let next = !store_rm.lock().unwrap().settings.remember_mute;
+        let _ = tx.send(Action::SetRememberMute(next));
+        if let Some(u) = weak_rm.upgrade() {
+            u.set_remember_mute(next);
+        }
+    });
+    let tx = actions.clone();
+    let weak_mf = ui.as_weak();
+    ui.on_set_max_file_mb(move |mb| {
+        let clamped = mb.clamp(1, 100);
+        let _ = tx.send(Action::SetMaxFileMb(clamped as u32));
+        if let Some(u) = weak_mf.upgrade() {
+            u.set_max_file_mb(clamped);
+        }
+    });
+    let tx = actions.clone();
+    ui.on_test_output_tone(move || {
+        let _ = tx.send(Action::TestOutputTone);
+    });
+    let tx = actions.clone();
+    ui.on_send_clip_image(move || {
+        let _ = tx.send(Action::SendClipboardImage);
+    });
+    let tx = actions.clone();
+    ui.on_pick_send_file(move || {
+        let _ = tx.send(Action::PickAndSendFile);
+    });
+    let tx = actions.clone();
+    ui.on_cancel_transfer(move |id| {
+        let _ = tx.send(Action::CancelTransfer(id.max(0) as u64));
+    });
+    let tx = actions.clone();
+    ui.on_open_downloads(move || {
+        let _ = tx.send(Action::OpenDownloadsFolder);
+    });
+    // Beta 4: MAREA Estudio, silenciar todos, bandeja, overlay y reset
+    let tx = actions.clone();
+    let weak_ma = ui.as_weak();
+    ui.on_toggle_mute_all(move || {
+        if let Some(u) = weak_ma.upgrade() {
+            let next = !u.get_all_muted();
+            u.set_all_muted(next);
+            let _ = tx.send(Action::MuteAllPeers(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_cl = ui.as_weak();
+    ui.on_toggle_confirm_leave(move || {
+        if let Some(u) = weak_cl.upgrade() {
+            let next = !u.get_confirm_leave();
+            u.set_confirm_leave(next);
+            let _ = tx.send(Action::SetConfirmLeave(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_jls = ui.as_weak();
+    ui.on_toggle_join_leave_sounds(move || {
+        if let Some(u) = weak_jls.upgrade() {
+            let next = !u.get_join_leave_sounds();
+            u.set_join_leave_sounds(next);
+            let _ = tx.send(Action::SetJoinLeaveSounds(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_mn = ui.as_weak();
+    ui.on_toggle_mute_notes(move || {
+        if let Some(u) = weak_mn.upgrade() {
+            let next = !u.get_mute_notes_in_call();
+            u.set_mute_notes_in_call(next);
+            let _ = tx.send(Action::SetMuteNotesInCall(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_ct = ui.as_weak();
+    ui.on_toggle_close_to_tray(move || {
+        if let Some(u) = weak_ct.upgrade() {
+            let next = !u.get_close_to_tray();
+            u.set_close_to_tray(next);
+            let _ = tx.send(Action::SetCloseToTray(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_ov = ui.as_weak();
+    ui.on_toggle_overlay(move || {
+        if let Some(u) = weak_ov.upgrade() {
+            let next = !u.get_overlay_enabled();
+            u.set_overlay_enabled(next);
+            let _ = tx.send(Action::SetOverlayEnabled(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_tt = ui.as_weak();
+    ui.on_toggle_show_tooltips(move || {
+        if let Some(u) = weak_tt.upgrade() {
+            let next = !u.get_show_tooltips();
+            u.set_show_tooltips(next);
+            let _ = tx.send(Action::SetShowTooltips(next));
+        }
+    });
+    let tx = actions.clone();
+    ui.on_save_chat_prefs(move |open, width| {
+        let _ = tx.send(Action::SetChatPrefs(open, width));
+    });
+    let tx = actions.clone();
+    ui.on_reset_settings(move || {
+        let _ = tx.send(Action::ResetSettings);
+    });
+    // Bandeja del sistema: ocultar a bandeja al cerrar si está activo (y no se pidió Salir).
+    let weak_tray_show = ui.as_weak();
+    let weak_tray_quit = ui.as_weak();
+    let ctl_tray = engine.ctl.clone();
+    let eng_tray = engine.clone();
+    let store_close = store.clone();
+    crate::tray::start(
+        ctl_tray,
+        move |muted| eng_tray.mute_cue(muted),
+        move || {
+            let w = weak_tray_show.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = w.upgrade() {
+                    let _ = u.show();
+                    restore_window_win32();
+                }
+            });
+        },
+        move || {
+            let w = weak_tray_quit.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(u) = w.upgrade() {
+                    let _ = u.hide();
+                }
+                let _ = slint::quit_event_loop();
+            });
+        },
+    );
+    let weak_close = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let keep_in_tray = store_close.lock().unwrap().settings.close_to_tray;
+        if keep_in_tray && !crate::tray::was_quit_requested() {
+            if let Some(u) = weak_close.upgrade() {
+                let _ = u.hide();
+            }
+            trim_working_set();
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            crate::tray::request_quit();
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    let weak_scr = ui.as_weak();
+    ui.on_open_call_screen(move || {
+        if let Some(u) = weak_scr.upgrade() {
+            u.set_screen(1);
+            u.set_unread_chat(0);
+        }
+    });
+
+    // dispositivos: actualiza al instante la UI y cambia el motor por NOMBRE
+    let tx = actions.clone();
+    let eng = engine.clone();
+    let weak_in = ui.as_weak();
+    ui.on_set_input(move |sel| {
+        let s = sel.to_string();
+        let name = if s.starts_with("Predeterminado") || s.is_empty() {
+            None
+        } else {
+            Some(s)
+        };
+        let out = eng.current_output();
+        eng.set_devices(name.clone(), out.clone());
+        if let Some(u) = weak_in.upgrade() {
+            u.set_in_name(format_dev_label(&name, true).into());
+        }
+        let _ = tx.send(Action::SetDevices(name, out));
+    });
+    let tx = actions.clone();
+    let eng = engine.clone();
+    let weak_out = ui.as_weak();
+    ui.on_set_output(move |sel| {
+        let s = sel.to_string();
+        let name = if s.starts_with("Predeterminado") || s.is_empty() {
+            None
+        } else {
+            Some(s)
+        };
+        let input = eng.current_input();
+        eng.set_devices(input.clone(), name.clone());
+        if let Some(u) = weak_out.upgrade() {
+            u.set_out_name(format_dev_label(&name, false).into());
+        }
+        let _ = tx.send(Action::SetDevices(input, name));
+    });
+    let eng_ref = engine.clone();
+    let weak_ref = ui.as_weak();
+    ui.on_refresh_devices(move || {
+        if let Some(u) = weak_ref.upgrade() {
+            refresh_devices(&u, &eng_ref);
+        }
+    });
+
+    // cerrar avisos a mano
+    let weak = ui.as_weak();
+    let notes_l = notes.clone();
+    ui.on_dismiss_note(move |i| {
+        let Some(ui) = weak.upgrade() else { return };
+        let i = i.max(0) as usize;
+        let mut l = notes_l.lock().unwrap();
+        if i < l.len() {
+            l.remove(i);
+            if let Some(m) = ui.get_notes().as_any().downcast_ref::<VecModel<NoteRow>>() {
+                let _ = m.remove(i);
+            }
+        }
+    });
+
+    // ---- hilo de eventos de la lógica hacia la interfaz ----
+    let weak = ui.as_weak();
+    let store_p = store.clone();
+    let notes_l2 = notes.clone();
+    let call_start_p = call_start.clone();
+    let my_id_slot: Arc<Mutex<Option<EndpointId>>> = Arc::new(Mutex::new(None));
+    let my_id_ev = my_id_slot.clone();
+    std::thread::Builder::new()
+        .name("eventos-ui".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            while let Ok(e) = ui_rx.recv() {
+                if let UiEvent::MyCode(ref c) = e {
+                    if let Ok(parsed) = c.parse::<EndpointId>() {
+                        *my_id_ev.lock().unwrap() = Some(parsed);
+                    }
+                }
+                let weak = weak.clone();
+                let store = store_p.clone();
+                let notes = notes_l2.clone();
+                let call_start = call_start_p.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    apply(&ui, &store, &notes, &call_start, e);
+                });
+            }
+        })
+        .unwrap();
+
+    // ---- hilo de refresco (se pausa por completo y libera RAM al minimizar) ----
+    let weak = ui.as_weak();
+    let ctl = engine.ctl.clone();
+    let store_q = store.clone();
+    let peers_q = peers;
+    let recon_q = recon;
+    let notes_q = notes.clone();
+    let call_start_q = call_start.clone();
+    let engine_q = engine.clone();
+    let dev_cache: Arc<Mutex<(Vec<String>, Vec<String>)>> = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let my_id_q = my_id_slot;
+    std::thread::Builder::new()
+        .name("refresco-ui".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            let mut tick: u32 = 0;
+            let mut was_minimized = false;
+            let mut did_startup_trim = false;
+            let mut test_quiet_ticks: u32 = 0;
+            let boot_at = Instant::now();
+            loop {
+                if !did_startup_trim && boot_at.elapsed() >= Duration::from_secs(2) {
+                    did_startup_trim = true;
+                    trim_working_set();
+                }
+                let minimized = is_window_minimized();
+                if minimized {
+                    if !was_minimized {
+                        was_minimized = true;
+                        trim_working_set();
+                    }
+                    // Minimizada: no tocar la UI ni enumerar dispositivos (0 FPS de impacto).
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+                was_minimized = false;
+
+                let in_call = ctl.in_call.load(Ordering::Relaxed);
+                let test = ctl.test.load(Ordering::Relaxed);
+                let has_errs = errs_rx.try_recv().ok();
+                let mut errs = Vec::new();
+                if let Some(first) = has_errs {
+                    errs.push(first);
+                    errs.extend(std::iter::from_fn(|| errs_rx.try_recv().ok()));
+                }
+                let notes_empty = notes_q.lock().unwrap().is_empty();
+                let check_devs = tick % 10 == 0; // cada ~2-3 s en Ajustes (y siempre sincroniza nombre)
+                let need_fast = in_call || test;
+
+                // En reposo (sin llamada ni prueba de micro), refresco mucho más espaciado.
+                if !need_fast && errs.is_empty() && notes_empty && !check_devs {
+                    tick = tick.wrapping_add(1);
+                    std::thread::sleep(Duration::from_millis(300));
+                    continue;
+                }
+
+                let rows = if in_call {
+                    let my_id_opt = *my_id_q.lock().unwrap();
+                    snapshot(&peers_q, &recon_q, &store_q, &ctl, my_id_opt.as_ref())
+                } else {
+                    Vec::new()
+                };
+                // Actualizar overlay ligero sobre el juego (solo cambia cuando hay variación real).
+                let ov_on = in_call && ctl.overlay_enabled.load(Ordering::Relaxed);
+                if ov_on {
+                    let (ping_txt, ov_rows) = {
+                        let g = peers_q.lock().unwrap();
+                        let min_ping = g
+                            .values()
+                            .map(|p| p.ping)
+                            .fold(f64::INFINITY, f64::min);
+                        let ptxt = if min_ping.is_finite() && min_ping > 0.0 {
+                            format!("{min_ping:.0} ms")
+                        } else {
+                            "E2E".into()
+                        };
+                        let rs: Vec<(String, bool)> = g
+                            .values()
+                            .map(|p| (p.name.clone(), p.level > 0.02 && !p.muted))
+                            .collect();
+                        (ptxt, rs)
+                    };
+                    crate::overlay::update(crate::overlay::OverlayState {
+                        visible: true,
+                        ping_txt,
+                        muted: ctl.mic_muted.load(Ordering::Relaxed),
+                        deafened: ctl.deafened.load(Ordering::Relaxed),
+                        rows: ov_rows,
+                    });
+                } else {
+                    crate::overlay::update(crate::overlay::OverlayState::default());
+                }
+                let level = if need_fast { ctl.mic_level() } else { 0.0 };
+                let peak = if test { get_f32(&ctl.mic_peak) } else { 0.0 };
+                let muted = ctl.mic_muted.load(Ordering::Relaxed);
+                let deaf = ctl.deafened.load(Ordering::Relaxed);
+                let ptt = ctl.ptt.load(Ordering::Relaxed);
+                let thr = get_f32(&ctl.threshold);
+                let mic_hint: String = if test {
+                    if peak > 0.98 {
+                        test_quiet_ticks = 0;
+                        "Aviso: el micro satura (baja la ganancia en Windows).".into()
+                    } else if peak < 0.004 {
+                        test_quiet_ticks = test_quiet_ticks.saturating_add(1);
+                        if test_quiet_ticks >= 16 {
+                            "Aviso: casi no entra voz (revisa qué micro has elegido).".into()
+                        } else {
+                            "Habla normal para comprobar el nivel.".into()
+                        }
+                    } else {
+                        test_quiet_ticks = 0;
+                        "Nivel correcto: te oyes por tu salida.".into()
+                    }
+                } else {
+                    test_quiet_ticks = 0;
+                    String::new()
+                };
+                let n = rows.len();
+                tick = tick.wrapping_add(1);
+                let weak = weak.clone();
+                let notes = notes_q.clone();
+                let call_start = call_start_q.clone();
+                let engine = engine_q.clone();
+                let dev_cache = dev_cache.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    expire_notes(&ui, &notes);
+                    for e in errs {
+                        push_note(&ui, &notes, e, false);
+                    }
+                    ui.set_mic_level(level.min(1.0));
+                    ui.set_mic_muted(muted);
+                    ui.set_deafened(deaf);
+                    ui.set_ptt_active(ptt);
+                    ui.set_mic_test(test);
+                    ui.set_mic_test_hint(mic_hint.into());
+                    ui.set_n_parts(n as i32);
+                    // aviso de "estás silenciado"
+                    let warn = ui.get_in_call() && muted && level > thr.max(0.015);
+                    ui.set_mute_warn(warn);
+                    // duración de la llamada
+                    let start = *call_start.lock().unwrap();
+                    if let Some(s) = start {
+                        let d = s.elapsed().as_secs();
+                        ui.set_duration(format!("{:02}:{:02}", d / 60, d % 60).into());
+                    } else {
+                        ui.set_duration("".into());
+                    }
+                    if in_call || ui.get_parts().row_count() > 0 {
+                        update_parts(&ui, &rows);
+                    }
+                    // Solo refrescar lista de dispositivos en pantalla Ajustes y si cambió.
+                    if check_devs && ui.get_screen() == 2 {
+                        refresh_devices_if_changed(&ui, &engine, &dev_cache);
+                    }
+                });
+                std::thread::sleep(Duration::from_millis(if need_fast { 120 } else { 250 }));
+            }
+        })
+        .unwrap();
+
+    if let Err(e) = ui.run() {
+        eprintln!("interfaz: {e:#}");
+    }
+}
+
+fn label(key: &str) -> SharedString {
+    if key.is_empty() {
+        "—".into()
+    } else {
+        key.into()
+    }
+}
+
+fn initial_of(name: &str) -> SharedString {
+    match name.chars().next() {
+        Some(c) => c.to_uppercase().collect::<String>().into(),
+        None => "?".into(),
+    }
+}
+
+fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_start: &Arc<Mutex<Option<Instant>>>, e: UiEvent) {
+    match e {
+        UiEvent::MyCode(c) => {
+            ui.set_my_code(c.into());
+        }
+        UiEvent::Status(s) => ui.set_call_status(s.into()),
+        UiEvent::Note(text, strong) => {
+            let muted_notes = ui.get_in_call() && ui.get_mute_notes_in_call() && !strong;
+            if !muted_notes {
+                push_note(ui, notes, text, strong);
+            }
+        }
+        UiEvent::Incoming(show, name, count) => {
+            ui.set_incoming(show);
+            ui.set_incoming_name(name.into());
+            ui.set_incoming_count(count.max(0) as i32);
+            if show {
+                flash_taskbar();
+            }
+        }
+        UiEvent::CallStarted => {
+            ui.set_in_call(true);
+            *call_start.lock().unwrap() = Some(Instant::now());
+        }
+        UiEvent::CallEnded => {
+            ui.set_in_call(false);
+            ui.set_compact_mode(false);
+            ui.set_confirm_leave_open(false);
+            ui.set_all_muted(false);
+            ui.set_n_parts(0);
+            ui.set_duration("".into());
+            ui.set_mute_warn(false);
+            *call_start.lock().unwrap() = None;
+            crate::overlay::update(crate::overlay::OverlayState::default());
+            if let Some(m) = ui.get_parts().as_any().downcast_ref::<VecModel<PartRow>>() {
+                while m.row_count() > 0 {
+                    let _ = m.remove(0);
+                }
+            }
+            trim_working_set();
+        }
+        UiEvent::Chat { from, text, mine } => {
+            if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
+                let s = crate::log::now_secs() % 86400;
+                let time = format!("{:02}:{:02}", s / 3600, (s % 3600) / 60);
+                m.push(ChatRow { from: from.into(), text: text.into(), time: time.into(), mine });
+            }
+            if !mine && ui.get_screen() != 1 {
+                ui.set_unread_chat(ui.get_unread_chat() + 1);
+            }
+        }
+        UiEvent::ChatCleared => {
+            ui.set_unread_chat(0);
+            if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
+                while m.row_count() > 0 {
+                    let _ = m.remove(0);
+                }
+            }
+        }
+        UiEvent::Friends => refresh_friends(ui, store),
+        UiEvent::Groups => refresh_groups(ui, store),
+        UiEvent::ClearAddInputs => {
+            ui.set_add_code_text("".into());
+            ui.set_add_name_text("".into());
+        }
+        UiEvent::FillAddCode(code) => {
+            ui.set_add_code_text(code.into());
+        }
+        UiEvent::RoomInfo { active, is_host, locked, code } => {
+            ui.set_room_active(active);
+            ui.set_room_is_host(is_host);
+            ui.set_room_locked(locked);
+            ui.set_room_code(code.into());
+            if !active {
+                ui.set_room_info_open(false);
+            }
+        }
+        UiEvent::RoomReqs(list) => {
+            let has = !list.is_empty();
+            let rows: Vec<ReqRow> = list
+                .into_iter()
+                .map(|(id, name)| ReqRow { id: id.into(), name: name.into() })
+                .collect();
+            ui.set_room_reqs(ModelRc::new(VecModel::from(rows)));
+            if has {
+                flash_taskbar();
+            }
+        }
+        UiEvent::FriendReqs(list) => {
+            let has = !list.is_empty();
+            let rows: Vec<ReqRow> = list
+                .into_iter()
+                .map(|(id, name)| ReqRow { id: id.into(), name: name.into() })
+                .collect();
+            ui.set_friend_reqs(ModelRc::new(VecModel::from(rows)));
+            if has {
+                flash_taskbar();
+            }
+        }
+        UiEvent::RoomAwaiting(show, text) => {
+            ui.set_room_awaiting(show);
+            ui.set_room_awaiting_text(text.into());
+        }
+        UiEvent::Transfer { id, name, kind, sent, total, done, failed, incoming } => {
+            if let Some(m) = ui.get_transfers().as_any().downcast_ref::<VecModel<XferRow>>() {
+                let id_i = id as i32;
+                let existing = (0..m.row_count()).find(|&i| m.row_data(i).is_some_and(|r| r.id == id_i));
+                if done || failed {
+                    if let Some(idx) = existing {
+                        let _ = m.remove(idx);
+                    }
+                } else {
+                    let pct = if total > 0 { (sent as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                    let dir = if incoming { "↓" } else { "↑" };
+                    let tag = if kind == "image" { "IMG" } else { "ARCH" };
+                    let label = format!("{dir} [{tag}] {name} · {:.0}%", pct * 100.0);
+                    let row = XferRow { id: id_i, label: label.into(), progress: pct };
+                    if let Some(idx) = existing {
+                        m.set_row_data(idx, row);
+                    } else {
+                        m.push(row);
+                    }
+                }
+            }
+        }
+        UiEvent::ChatFile { from, name, size_txt, kind, path, mine } => {
+            if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
+                let s = crate::log::now_secs() % 86400;
+                let time = format!("{:02}:{:02}", s / 3600, (s % 3600) / 60);
+                let tag = if kind == "image" { "[Imagen]" } else { "[Archivo]" };
+                let text = if path.is_empty() {
+                    format!("{tag} {name} ({size_txt})")
+                } else {
+                    format!("{tag} {name} ({size_txt}) · Descargas\\WalkieRust")
+                };
+                m.push(ChatRow { from: from.into(), text: text.into(), time: time.into(), mine });
+            }
+            if !mine && ui.get_screen() != 1 {
+                ui.set_unread_chat(ui.get_unread_chat() + 1);
+            }
+        }
+        UiEvent::Hotkey(which, name) => match which {
+            0 => ui.set_ptt_key(label(&name)),
+            1 => ui.set_mute_key(label(&name)),
+            _ => ui.set_deafen_key(label(&name)),
+        },
+        UiEvent::SettingsReset => {
+            let s = store.lock().unwrap();
+            ui.set_threshold(s.settings.threshold);
+            ui.set_mic_mode(s.settings.mic_mode as i32);
+            ui.set_sounds(s.settings.sounds);
+            ui.set_aec_enabled(s.settings.aec);
+            ui.set_ns_level(s.settings.ns_level as i32);
+            ui.set_ns_mix(s.settings.ns_mix);
+            ui.set_ns_mix_txt(format!("{} %", (s.settings.ns_mix * 100.0).round() as i32).into());
+            ui.set_mic_gain(s.settings.mic_gain * 0.5);
+            ui.set_mic_gain_txt(format!("{} %", (s.settings.mic_gain * 100.0).round() as i32).into());
+            ui.set_master_vol(s.settings.master_vol * 0.5);
+            ui.set_master_vol_txt(format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into());
+            ui.set_dnd(s.settings.dnd);
+            ui.set_ptt_tail(s.settings.ptt_tail_ms as f32 / 400.0);
+            ui.set_ptt_tail_txt(format!("{} ms", s.settings.ptt_tail_ms).into());
+            ui.set_prevent_sleep(s.settings.prevent_sleep);
+            ui.set_remember_mute(s.settings.remember_mute);
+            ui.set_max_file_mb(s.settings.max_file_mb as i32);
+            ui.set_chat_open(s.settings.chat_open);
+            ui.set_chat_width(s.settings.chat_width);
+            ui.set_confirm_leave(s.settings.confirm_leave);
+            ui.set_join_leave_sounds(s.settings.join_leave_sounds);
+            ui.set_mute_notes_in_call(s.settings.mute_notes_in_call);
+            ui.set_close_to_tray(s.settings.close_to_tray);
+            ui.set_overlay_enabled(s.settings.overlay_enabled);
+            ui.set_show_tooltips(s.settings.show_tooltips);
+        }
+        UiEvent::Screen(s) => ui.set_screen(s),
+    }
+}
+
+fn refresh_friends(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
+    let s = store.lock().unwrap();
+    let rows: Vec<FriendRow> = s
+        .friends
+        .iter()
+        .map(|f| FriendRow {
+            name: f.name.clone().into(),
+            code: f.id.chars().take(8).collect::<String>().into(),
+            initial: initial_of(&f.name),
+            selected: f.selected,
+        })
+        .collect();
+    ui.set_friends(ModelRc::new(VecModel::from(rows)));
+}
+
+fn refresh_groups(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
+    let s = store.lock().unwrap();
+    let rows: Vec<GroupRow> = s
+        .groups
+        .iter()
+        .map(|g| GroupRow { name: g.name.clone().into(), count: g.members.len() as i32 })
+        .collect();
+    ui.set_groups(ModelRc::new(VecModel::from(rows)));
+}
+
+fn format_dev_label(choice: &Option<String>, is_input: bool) -> String {
+    match choice {
+        Some(n) => n.clone(),
+        None => {
+            let def = if is_input {
+                Engine::default_input_name()
+            } else {
+                Engine::default_output_name()
+            };
+            match def {
+                Some(d) => format!("Predeterminado ({d})"),
+                None => "Predeterminado".into(),
+            }
+        }
+    }
+}
+
+fn refresh_devices(ui: &MainWindow, engine: &Arc<Engine>) {
+    let mut ins: Vec<SharedString> = vec!["Predeterminado".into()];
+    ins.extend(Engine::list_inputs().into_iter().map(SharedString::from));
+    let mut outs: Vec<SharedString> = vec!["Predeterminado".into()];
+    outs.extend(Engine::list_outputs().into_iter().map(SharedString::from));
+    ui.set_devices_in(ModelRc::new(VecModel::from(ins)));
+    ui.set_devices_out(ModelRc::new(VecModel::from(outs)));
+    ui.set_in_name(format_dev_label(&engine.current_input(), true).into());
+    ui.set_out_name(format_dev_label(&engine.current_output(), false).into());
+}
+
+fn refresh_devices_if_changed(
+    ui: &MainWindow,
+    engine: &Arc<Engine>,
+    cache: &Arc<Mutex<(Vec<String>, Vec<String>)>>,
+) {
+    let mut ins = vec!["Predeterminado".to_string()];
+    ins.extend(Engine::list_inputs());
+    let mut outs = vec!["Predeterminado".to_string()];
+    outs.extend(Engine::list_outputs());
+    let mut c = cache.lock().unwrap();
+    if c.0 != ins {
+        c.0 = ins.clone();
+        ui.set_devices_in(ModelRc::new(VecModel::from(
+            ins.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )));
+    }
+    if c.1 != outs {
+        c.1 = outs.clone();
+        ui.set_devices_out(ModelRc::new(VecModel::from(
+            outs.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )));
+    }
+    ui.set_in_name(format_dev_label(&engine.current_input(), true).into());
+    ui.set_out_name(format_dev_label(&engine.current_output(), false).into());
+}
+
+#[cfg(windows)]
+fn is_window_minimized() -> bool {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn IsWindow(hwnd: isize) -> i32;
+        fn IsIconic(hwnd: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+    }
+    static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
+    let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 || unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+        struct Search {
+            pid: u32,
+            found: isize,
+        }
+        extern "system" fn enum_cb(h: isize, lp: isize) -> i32 {
+            let s = unsafe { &mut *(lp as *mut Search) };
+            let mut wpid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, &mut wpid) };
+            if wpid == s.pid
+                && unsafe { IsWindowVisible(h) } != 0
+                && unsafe { GetWindowTextLengthW(h) } > 0
+            {
+                s.found = h;
+                return 0;
+            }
+            1
+        }
+        let mut search = Search {
+            pid: unsafe { GetCurrentProcessId() },
+            found: 0,
+        };
+        unsafe { EnumWindows(enum_cb, &mut search as *mut Search as isize) };
+        hwnd = search.found;
+        CACHED_HWND.store(hwnd, Ordering::Relaxed);
+    }
+    hwnd != 0 && unsafe { IsIconic(hwnd) } != 0
+}
+
+#[cfg(not(windows))]
+fn is_window_minimized() -> bool {
+    false
+}
+
+/// Al minimizar, arrancar o colgar: compacta el heap y devuelve páginas inactivas al SO.
+#[cfg(windows)]
+fn trim_working_set() {
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessHeap() -> isize;
+        fn HeapCompact(h_heap: isize, dw_flags: u32) -> usize;
+        fn K32EmptyWorkingSet(proc_handle: isize) -> i32;
+    }
+    unsafe {
+        let heap = GetProcessHeap();
+        if heap != 0 {
+            HeapCompact(heap, 0);
+        }
+        K32EmptyWorkingSet(GetCurrentProcess());
+    }
+}
+
+#[cfg(not(windows))]
+fn trim_working_set() {}
+
+/// Restaura y trae al frente la ventana principal desde la bandeja del sistema.
+#[cfg(windows)]
+fn restore_window_win32() {
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+    }
+    struct Search {
+        pid: u32,
+        found: isize,
+    }
+    extern "system" fn enum_cb(h: isize, lp: isize) -> i32 {
+        let s = unsafe { &mut *(lp as *mut Search) };
+        let mut wpid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut wpid) };
+        if wpid == s.pid && unsafe { GetWindowTextLengthW(h) } > 0 {
+            s.found = h;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        pid: unsafe { GetCurrentProcessId() },
+        found: 0,
+    };
+    unsafe { EnumWindows(enum_cb, &mut search as *mut Search as isize) };
+    if search.found != 0 {
+        unsafe {
+            ShowWindow(search.found, 9); // SW_RESTORE
+            SetForegroundWindow(search.found);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_window_win32() {}
+
+/// Parpadea el icono en la barra de tareas de Windows cuando entra una llamada.
+#[cfg(windows)]
+fn flash_taskbar() {
+    #[repr(C)]
+    struct FlashWInfo {
+        cb_size: u32,
+        hwnd: isize,
+        dw_flags: u32,
+        u_count: u32,
+        dw_timeout: u32,
+    }
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn FlashWindowEx(pfwi: *const FlashWInfo) -> i32;
+    }
+    struct Search {
+        pid: u32,
+        found: isize,
+    }
+    extern "system" fn enum_cb(h: isize, lp: isize) -> i32 {
+        let s = unsafe { &mut *(lp as *mut Search) };
+        let mut wpid = 0u32;
+        unsafe { GetWindowThreadProcessId(h, &mut wpid) };
+        if wpid == s.pid
+            && unsafe { IsWindowVisible(h) } != 0
+            && unsafe { GetWindowTextLengthW(h) } > 0
+        {
+            s.found = h;
+            return 0;
+        }
+        1
+    }
+    let mut search = Search {
+        pid: unsafe { GetCurrentProcessId() },
+        found: 0,
+    };
+    unsafe { EnumWindows(enum_cb, &mut search as *mut Search as isize) };
+    if search.found != 0 {
+        let info = FlashWInfo {
+            cb_size: std::mem::size_of::<FlashWInfo>() as u32,
+            hwnd: search.found,
+            dw_flags: 0x0000_0003 | 0x0000_000C, // FLASHW_ALL | FLASHW_TIMERNOFG
+            u_count: 5,
+            dw_timeout: 0,
+        };
+        unsafe { FlashWindowEx(&info) };
+    }
+}
+
+#[cfg(not(windows))]
+fn flash_taskbar() {}
+
+/// Foto de los participantes: los de la llamada y quien reconecta.
+fn snapshot(
+    peers: &Peers,
+    recon: &Recon,
+    store: &Arc<Mutex<Store>>,
+    ctl: &crate::audio::Ctl,
+    my_id: Option<&EndpointId>,
+) -> Vec<PartRow> {
+    let mut v: Vec<(Instant, PartRow)> = Vec::new();
+    let mic_muted = ctl.mic_muted.load(Ordering::Relaxed);
+    let talking_now = !mic_muted && ctl.mic_level() > get_f32(&ctl.threshold).max(0.015);
+    {
+        let g = peers.lock().unwrap();
+        for (id, p) in g.iter() {
+            let rx_ok = !talking_now || p.remote_rx_at.elapsed() < Duration::from_secs(3);
+            let rx_tag = if rx_ok { "" } else { " · sin recibir tu voz" };
+            let route = crate::net::peer_route(&p.conn);
+            let quality: i32 = if p.ping > 120.0 || p.jitter.cuts >= 5 || route == "repetidor" {
+                if p.ping > 200.0 || p.jitter.cuts >= 10 { 2 } else { 1 }
+            } else {
+                0
+            };
+            let info = format!(
+                "{route} · {:.0} ms · buf {} ms · cortes {} · plc {}{rx_tag}",
+                p.ping,
+                p.jitter.target * 10,
+                p.jitter.cuts,
+                p.jitter.plc_frames
+            );
+            let sas = match my_id {
+                Some(me) => crate::protocol::sas_code(me, id),
+                None => format!("{:02X}{:02X}·{:02X}{:02X}", id.as_bytes()[0], id.as_bytes()[1], id.as_bytes()[2], id.as_bytes()[3]),
+            };
+            let is_friend = store.lock().unwrap().friend(id).is_some();
+            v.push((
+                p.joined,
+                PartRow {
+                    key: id.to_string().into(),
+                    name: p.name.clone().into(),
+                    initial: initial_of(&p.name),
+                    speaking: p.level > 0.02,
+                    quality,
+                    info: format!("{info} · ID {sas}").into(),
+                    vol: p.volume,
+                    vol_txt: format!("{} %", (p.volume * 100.0).round() as i32).into(),
+                    muted: p.muted,
+                    reconnecting: false,
+                    is_friend,
+                },
+            ));
+        }
+    }
+    {
+        let rec = recon.lock().unwrap();
+        for id in rec.keys() {
+            let name = store.lock().unwrap().name_for(id);
+            v.push((
+                Instant::now(),
+                PartRow {
+                    key: id.to_string().into(),
+                    name: name.clone().into(),
+                    initial: initial_of(&name),
+                    speaking: false,
+                    quality: 2,
+                    info: "reconectando…".into(),
+                    vol: 1.0,
+                    vol_txt: "…".into(),
+                    muted: false,
+                    reconnecting: true,
+                    is_friend: store.lock().unwrap().friend(id).is_some(),
+                },
+            ));
+        }
+    }
+    v.sort_by_key(|(t, _)| *t);
+    v.into_iter().map(|(_, r)| r).collect()
+}
+
+fn eq_row(a: &PartRow, b: &PartRow) -> bool {
+    a.key == b.key
+        && a.name == b.name
+        && a.initial == b.initial
+        && a.speaking == b.speaking
+        && a.quality == b.quality
+        && a.info == b.info
+        && (a.vol - b.vol).abs() < 0.01
+        && a.vol_txt == b.vol_txt
+        && a.muted == b.muted
+        && a.reconnecting == b.reconnecting
+        && a.is_friend == b.is_friend
+}
+
+/// Actualiza el modelo de participantes con diferencias, sin perder arrastres.
+fn update_parts(ui: &MainWindow, rows: &[PartRow]) {
+    let model = ui.get_parts();
+    let Some(m) = model.as_any().downcast_ref::<VecModel<PartRow>>() else { return };
+    for i in 0..rows.len() {
+        match m.row_data(i) {
+            Some(c) if c.key == rows[i].key => {
+                if !eq_row(&c, &rows[i]) {
+                    m.set_row_data(i, rows[i].clone());
+                }
+            }
+            _ => {
+                if m.row_count() > i {
+                    m.set_row_data(i, rows[i].clone());
+                } else {
+                    m.push(rows[i].clone());
+                }
+            }
+        }
+    }
+    while m.row_count() > rows.len() {
+        let _ = m.remove(m.row_count() - 1);
+    }
+}
+
+fn push_note(ui: &MainWindow, notes: &NotesList, text: String, strong: bool) {
+    let row = NoteRow { text: text.into(), strong };
+    let mut l = notes.lock().unwrap();
+    while l.len() >= 2 {
+        l.remove(0);
+        if let Some(m) = ui.get_notes().as_any().downcast_ref::<VecModel<NoteRow>>() {
+            let _ = m.remove(0);
+        }
+    }
+    if let Some(m) = ui.get_notes().as_any().downcast_ref::<VecModel<NoteRow>>() {
+        m.push(row);
+    }
+    l.push(Instant::now());
+}
+
+fn expire_notes(ui: &MainWindow, notes: &NotesList) {
+    let mut l = notes.lock().unwrap();
+    let now = Instant::now();
+    let mut i = 0;
+    while i < l.len() {
+        if now.duration_since(l[i]) > Duration::from_millis(3500) {
+            l.remove(i);
+            if let Some(m) = ui.get_notes().as_any().downcast_ref::<VecModel<NoteRow>>() {
+                let _ = m.remove(i);
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
