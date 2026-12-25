@@ -1,18 +1,18 @@
-# Walkie · Progreso
+# WalkieRust v.Dev · Progreso
 
-`██░░░░░░░░` **Fase 1 en pruebas**
+`███░░░░░░░` **Fase 2 en desarrollo**
 
 | Fase | Estado |
 |---|---|
-| 1. Voz entre dos PCs | 🟡 Código escrito, sin compilar ni probar |
-| 2. Amigos y grupos | ⚪ Pendiente |
+| 1. Voz entre dos PCs | 🟡 Compila; sin probar con amigo |
+| 2. Amigos y grupos | 🟡 Parte escrita, sin compilar |
 | 3. Audio y controles | ⚪ Pendiente |
 | 4. Diseño y chat | ⚪ Pendiente |
 | 2.0 Efectos y música | ⚪ Más adelante |
 
 ## Fase 1
 - [x] Código de voz, conexión y ping
-- [ ] Compila en GitHub
+- [x] Compila en GitHub
 - [ ] Probado con un amigo en otra casa
 
 ## Fase 2
@@ -36,3 +36,4 @@
 
 ## Historial
 - 25/12/2026 · Claude · Plan y primera versión de la fase 1.
+- 25/12/2026 · Claude · v0.2.0-dev: nombre WalkieRust, identidad, amigos y grupos escritos (falta Opus).

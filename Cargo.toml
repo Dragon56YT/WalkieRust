@@ -1,7 +1,11 @@
 [package]
-name = "walkie"
-version = "0.1.0"
+name = "walkierust"
+version = "0.2.0-dev"
 edition = "2021"
+
+[[bin]]
+name = "WalkieRust"
+path = "src/main.rs"
 
 [dependencies]
 iroh = "1"

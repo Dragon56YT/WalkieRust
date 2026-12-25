@@ -1,9 +1,15 @@
-# Walkie: instrucciones para cualquier IA
+# WalkieRust (v.Dev): instrucciones para cualquier IA
+
+## PRIORIDAD ABSOLUTA (manda sobre todo lo demás)
+1. Latencia mínima y sin cortes. 2. Consumo mínimo. Ninguna función se acepta si los empeora sin que Alejandro lo apruebe.
+- Objetivo: menos de 40 ms añadidos por la app (boca a oído, sin contar la red). Medirlo, no suponerlo.
+- Pendiente antes de la fase 3: búfers WASAPI de baja latencia (IAudioClient3), hilo de audio con prioridad MMCSS, buffer circular sin bloqueos ni reservas de memoria, jitter buffer adaptativo (sustituye el tope fijo de 80 ms, que puede acumular retraso), corrección de deriva de reloj, audio fuera del bucle general de Tokio.
+- Cada filtro (ruido, eco) debe medir su coste y poder apagarse.
 
 ## Reglas (leer antes de tocar nada)
 1. Lee este archivo, PROGRESO.md y el código.
 2. El usuario (Alejandro) no instala compiladores: todo se compila en GitHub Actions y él descarga el .exe. Habla en español.
-3. Haz una tarea cada vez. No avances de fase hasta que la anterior compile y él la haya probado.
+3. Haz una tarea cada vez. No avances de fase hasta que la anterior compile. Antes de la fase 3 es obligatoria una prueba real con un amigo (decisión de Alejandro).
 4. No digas que algo funciona si no se ha compilado o probado.
 5. Al terminar, actualiza PROGRESO.md (casillas, barra, historial con fecha y modelo). Marca [x] solo lo comprobado.
 6. No cambies decisiones de este plan sin preguntarle.
@@ -23,8 +29,9 @@ PCM 16 bit mono 24 kHz, datagramas de 5 ms, byte 0 = tipo (0 audio, 1 ping, 2 po
 Hecho cuando: compila, se oyen en redes distintas y se anota el ping.
 
 ## Fase 2: amigos y grupos
+Hecho en consola (v0.2.0-dev): identidad, amigos, llamadas en malla. Falta: Opus y jitter buffer (sigue en PCM 24 kHz) y avisos claros de rechazo.
 - **Opus**: crate `opus`, 48 kHz mono, tramas de 10 ms, ~48 kbps, FEC activado. Cabecera con número de secuencia. Jitter buffer adaptativo (20-80 ms) que reordena y disimula pérdidas.
-- **Identidad**: guardar la SecretKey de iroh en %APPDATA%\Walkie. El código de amigo es el EndpointId. Nunca mostrar ni subir la clave secreta.
+- **Identidad**: guardar la SecretKey de iroh en %APPDATA%\WalkieRust. El código de amigo es el EndpointId. Nunca mostrar ni subir la clave secreta.
 - **Amigos**: JSON local (nombre, id, volumen). Añadir, renombrar, borrar. Rechazar conexiones de ids que no estén en la lista.
 - **Llamadas**: mensajes de control por un stream QUIC fiable (invitar, aceptar, rechazar, colgar, lista de participantes). Malla completa: cada participante conecta con todos. Selección múltiple en la lista y botón Llamar. Si un invitado no conoce a otro, el anfitrión envía los ids y solo se aceptan durante esa llamada.
 - Solo se reciben llamadas con la app abierta (puede estar en la bandeja).
