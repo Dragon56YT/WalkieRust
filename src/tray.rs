@@ -4,6 +4,7 @@
 //! - Clic derecho: menú nativo (Abrir, Silenciar micro, Salir).
 
 use crate::audio::Ctl;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -289,7 +290,9 @@ mod win {
         if hwnd == 0 {
             return;
         }
-        let icon = unsafe { LoadIconW(0, 32512usize as *const u16) }; // IDI_APPLICATION
+        // Icono propio del .exe (recurso 1, incrustado por build.rs); si no existiera, el estándar.
+        let icon = unsafe { LoadIconW(h_inst, 1usize as *const u16) };
+        let icon = if icon == 0 { unsafe { LoadIconW(0, 32512usize as *const u16) } } else { icon };
         let mut tip = [0u16; 128];
         for (dst, src) in tip.iter_mut().zip("WalkieRust · Voz ultra-ligera".encode_utf16()) {
             *dst = src;

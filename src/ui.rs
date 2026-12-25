@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{ChatRow, FriendRow, GroupRow, MainWindow, NoteRow, PartRow, ReqRow, XferRow};
+use crate::{ChatRow, FriendRow, GroupRow, MainWindow, NoteRow, PartRow, RecentRow, ReqRow, XferRow};
 
 /// marcas de tiempo de los avisos, alineadas con las filas del modelo
 type NotesList = Arc<Mutex<Vec<Instant>>>;
@@ -40,6 +40,7 @@ pub fn run(
     ui.set_room_reqs(ModelRc::new(VecModel::from(Vec::new())));
     ui.set_friend_reqs(ModelRc::new(VecModel::from(Vec::new())));
     ui.set_transfers(ModelRc::new(VecModel::from(Vec::new())));
+    ui.set_recents(ModelRc::new(VecModel::from(Vec::new())));
     let notes: NotesList = Arc::new(Mutex::new(Vec::new()));
     let call_start: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
 
@@ -73,13 +74,33 @@ pub fn run(
         ui.set_show_tooltips(s.settings.show_tooltips);
         ui.set_ptt_tail(s.settings.ptt_tail_ms as f32 / 400.0);
         ui.set_ptt_tail_txt(format!("{} ms", s.settings.ptt_tail_ms).into());
+        // Beta 5 QoL
+        ui.set_auto_level(s.settings.auto_level);
+        ui.set_ptt_toggle(s.settings.ptt_toggle);
         ui.set_ptt_key(label(&s.settings.ptt_key));
         ui.set_mute_key(label(&s.settings.mute_key));
         ui.set_deafen_key(label(&s.settings.deafen_key));
     }
-    refresh_friends(&ui, &store);
+    let (ww, wh, wx, wy) = {
+        let s = store.lock().unwrap();
+        (s.settings.win_w, s.settings.win_h, s.settings.win_x, s.settings.win_y)
+    };
+    refresh_friends(&ui, &store, &peers);
     refresh_groups(&ui, &store);
+    refresh_recents(&ui, &store);
     refresh_devices(&ui, &engine);
+
+    // Restaurar el tamaño y posición recordados de la ventana (Beta 5 QoL).
+    {
+        let scale = ui.window().scale_factor();
+        let (minw, minh) = ((860.0 * scale) as u32, (560.0 * scale) as u32);
+        if ww >= minw && wh >= minh && ww <= 8192 && wh <= 8192 {
+            ui.window().set_size(slint::PhysicalSize::new(ww, wh));
+            if (wx, wy) != (-1, -1) && pos_on_screen(wx, wy) {
+                ui.window().set_position(slint::PhysicalPosition::new(wx, wy));
+            }
+        }
+    }
 
     // ---- acciones de la interfaz hacia la lógica ----
     let tx = actions.clone();
@@ -474,9 +495,37 @@ pub fn run(
     ui.on_reset_settings(move || {
         let _ = tx.send(Action::ResetSettings);
     });
+    // Beta 5 QoL: últimas llamadas, favoritos, igualar volúmenes y PTT alternativo
+    let tx = actions.clone();
+    ui.on_redial(move |i| {
+        let _ = tx.send(Action::Redial(i.max(0) as usize));
+    });
+    let tx = actions.clone();
+    ui.on_toggle_friend_fav(move |name| {
+        let _ = tx.send(Action::ToggleFriendFav(name.into()));
+    });
+    let tx = actions.clone();
+    let weak_al = ui.as_weak();
+    ui.on_toggle_auto_level(move || {
+        if let Some(u) = weak_al.upgrade() {
+            let next = !u.get_auto_level();
+            u.set_auto_level(next);
+            let _ = tx.send(Action::SetAutoLevel(next));
+        }
+    });
+    let tx = actions.clone();
+    let weak_pt = ui.as_weak();
+    ui.on_toggle_ptt_toggle(move || {
+        if let Some(u) = weak_pt.upgrade() {
+            let next = !u.get_ptt_toggle();
+            u.set_ptt_toggle(next);
+            let _ = tx.send(Action::SetPttToggle(next));
+        }
+    });
     // Bandeja del sistema: ocultar a bandeja al cerrar si está activo (y no se pidió Salir).
     let weak_tray_show = ui.as_weak();
     let weak_tray_quit = ui.as_weak();
+    let tx_tray_quit = actions.clone();
     let ctl_tray = engine.ctl.clone();
     let eng_tray = engine.clone();
     let store_close = store.clone();
@@ -494,8 +543,15 @@ pub fn run(
         },
         move || {
             let w = weak_tray_quit.clone();
+            let tx = tx_tray_quit.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(u) = w.upgrade() {
+                    // Guardar el estado de la ventana antes de salir por bandeja.
+                    let sz = u.window().size();
+                    let pos = u.window().position();
+                    if sz.width >= 200 && sz.height >= 200 && pos.x > -20000 && pos.y > -20000 {
+                        let _ = tx.send(Action::SaveWindowState(sz.width, sz.height, pos.x, pos.y));
+                    }
                     let _ = u.hide();
                 }
                 let _ = slint::quit_event_loop();
@@ -503,7 +559,16 @@ pub fn run(
         },
     );
     let weak_close = ui.as_weak();
+    let tx_close = actions.clone();
     ui.window().on_close_requested(move || {
+        // Recordar tamaño y posición de la ventana (Beta 5 QoL).
+        if let Some(u) = weak_close.upgrade() {
+            let sz = u.window().size();
+            let pos = u.window().position();
+            if sz.width >= 200 && sz.height >= 200 && pos.x > -20000 && pos.y > -20000 {
+                let _ = tx_close.send(Action::SaveWindowState(sz.width, sz.height, pos.x, pos.y));
+            }
+        }
         let keep_in_tray = store_close.lock().unwrap().settings.close_to_tray;
         if keep_in_tray && !crate::tray::was_quit_requested() {
             if let Some(u) = weak_close.upgrade() {
@@ -585,6 +650,7 @@ pub fn run(
     // ---- hilo de eventos de la lógica hacia la interfaz ----
     let weak = ui.as_weak();
     let store_p = store.clone();
+    let peers_p = peers.clone();
     let notes_l2 = notes.clone();
     let call_start_p = call_start.clone();
     let my_id_slot: Arc<Mutex<Option<EndpointId>>> = Arc::new(Mutex::new(None));
@@ -601,11 +667,12 @@ pub fn run(
                 }
                 let weak = weak.clone();
                 let store = store_p.clone();
+                let peers = peers_p.clone();
                 let notes = notes_l2.clone();
                 let call_start = call_start_p.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
-                    apply(&ui, &store, &notes, &call_start, e);
+                    apply(&ui, &store, &peers, &notes, &call_start, e);
                 });
             }
         })
@@ -659,9 +726,12 @@ pub fn run(
                 let notes_empty = notes_q.lock().unwrap().is_empty();
                 let check_devs = tick % 10 == 0; // cada ~2-3 s en Ajustes (y siempre sincroniza nombre)
                 let need_fast = in_call || test;
+                // Beta 5 QoL: renovar «visto hace X» y chips EN LLAMADA cada ~36 s
+                // (0 sondeo de red: solo datos locales que ya están en memoria).
+                let refresh_due = tick % 120 == 0;
 
                 // En reposo (sin llamada ni prueba de micro), refresco mucho más espaciado.
-                if !need_fast && errs.is_empty() && notes_empty && !check_devs {
+                if !need_fast && errs.is_empty() && notes_empty && !check_devs && !refresh_due {
                     tick = tick.wrapping_add(1);
                     std::thread::sleep(Duration::from_millis(300));
                     continue;
@@ -735,11 +805,18 @@ pub fn run(
                 let call_start = call_start_q.clone();
                 let engine = engine_q.clone();
                 let dev_cache = dev_cache.clone();
+                let store_r = store_q.clone();
+                let peers_r = peers_q.clone();
+                let refresh_now = refresh_due;
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
                     expire_notes(&ui, &notes);
                     for e in errs {
                         push_note(&ui, &notes, e, false);
+                    }
+                    if refresh_now && ui.get_screen() != 2 {
+                        refresh_friends(&ui, &store_r, &peers_r);
+                        refresh_recents(&ui, &store_r);
                     }
                     ui.set_mic_level(level.min(1.0));
                     ui.set_mic_muted(muted);
@@ -792,7 +869,7 @@ fn initial_of(name: &str) -> SharedString {
     }
 }
 
-fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_start: &Arc<Mutex<Option<Instant>>>, e: UiEvent) {
+fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, notes: &NotesList, call_start: &Arc<Mutex<Option<Instant>>>, e: UiEvent) {
     match e {
         UiEvent::MyCode(c) => {
             ui.set_my_code(c.into());
@@ -815,6 +892,7 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_sta
         UiEvent::CallStarted => {
             ui.set_in_call(true);
             *call_start.lock().unwrap() = Some(Instant::now());
+            refresh_friends(ui, store, peers);
         }
         UiEvent::CallEnded => {
             ui.set_in_call(false);
@@ -831,6 +909,8 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_sta
                     let _ = m.remove(0);
                 }
             }
+            refresh_friends(ui, store, peers);
+            refresh_recents(ui, store);
             trim_working_set();
         }
         UiEvent::Chat { from, text, mine } => {
@@ -851,8 +931,9 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_sta
                 }
             }
         }
-        UiEvent::Friends => refresh_friends(ui, store),
+        UiEvent::Friends => refresh_friends(ui, store, peers),
         UiEvent::Groups => refresh_groups(ui, store),
+        UiEvent::Recents => refresh_recents(ui, store),
         UiEvent::ClearAddInputs => {
             ui.set_add_code_text("".into());
             ui.set_add_name_text("".into());
@@ -965,24 +1046,108 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, notes: &NotesList, call_sta
             ui.set_close_to_tray(s.settings.close_to_tray);
             ui.set_overlay_enabled(s.settings.overlay_enabled);
             ui.set_show_tooltips(s.settings.show_tooltips);
+            ui.set_auto_level(s.settings.auto_level);
+            ui.set_ptt_toggle(s.settings.ptt_toggle);
         }
         UiEvent::Screen(s) => ui.set_screen(s),
     }
 }
 
-fn refresh_friends(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
-    let s = store.lock().unwrap();
-    let rows: Vec<FriendRow> = s
-        .friends
-        .iter()
-        .map(|f| FriendRow {
-            name: f.name.clone().into(),
-            code: f.id.chars().take(8).collect::<String>().into(),
-            initial: initial_of(&f.name),
-            selected: f.selected,
-        })
-        .collect();
+/// Texto de presencia local: cuándo supimos por última vez de un amigo.
+fn seen_txt(last_seen: u64) -> String {
+    if last_seen == 0 {
+        return String::new();
+    }
+    let secs = crate::log::now_secs().saturating_sub(last_seen);
+    let mins = secs / 60;
+    if secs < 45 {
+        "ahora mismo".into()
+    } else if mins < 60 {
+        format!("hace {mins} min")
+    } else if mins < 60 * 24 {
+        format!("hace {} h", mins / 60)
+    } else {
+        format!("hace {} d", mins / 60 / 24)
+    }
+}
+
+fn eq_friend(a: &FriendRow, b: &FriendRow) -> bool {
+    a.name == b.name
+        && a.code == b.code
+        && a.initial == b.initial
+        && a.selected == b.selected
+        && a.fav == b.fav
+        && a.seen == b.seen
+        && a.in_call == b.in_call
+}
+
+fn refresh_friends(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers) {
+    let rows: Vec<FriendRow> = {
+        let s = store.lock().unwrap();
+        let in_call_ids: Vec<EndpointId> = peers.lock().unwrap().keys().copied().collect();
+        s.friends
+            .iter()
+            .map(|f| FriendRow {
+                name: f.name.clone().into(),
+                code: f.id.chars().take(8).collect::<String>().into(),
+                initial: initial_of(&f.name),
+                selected: f.selected,
+                fav: f.fav,
+                seen: seen_txt(f.last_seen).into(),
+                in_call: f
+                    .id
+                    .parse::<EndpointId>()
+                    .map(|id| in_call_ids.contains(&id))
+                    .unwrap_or(false),
+            })
+            .collect()
+    };
+    // Sin cambios → no tocar el modelo (no resetea hover ni scroll).
+    if let Some(m) = ui.get_friends().as_any().downcast_ref::<VecModel<FriendRow>>() {
+        let same = m.row_count() == rows.len()
+            && (0..rows.len())
+                .all(|i| m.row_data(i).is_some_and(|r| eq_friend(&r, &rows[i])));
+        if same {
+            return;
+        }
+    }
     ui.set_friends(ModelRc::new(VecModel::from(rows)));
+}
+
+/// Últimas llamadas para «volver a llamar con un clic»: nombres y cuándo fue.
+fn refresh_recents(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
+    let rows: Vec<RecentRow> = {
+        let s = store.lock().unwrap();
+        s.settings
+            .recent
+            .iter()
+            .map(|r| RecentRow {
+                label: r
+                    .ids
+                    .iter()
+                    .map(|id| match s.friends.iter().find(|f| &f.id == id) {
+                        Some(f) => f.name.clone(),
+                        None => id.chars().take(6).collect::<String>(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+                    .into(),
+                when: seen_txt(r.when).into(),
+            })
+            .collect()
+    };
+    if let Some(m) = ui.get_recents().as_any().downcast_ref::<VecModel<RecentRow>>() {
+        let same = m.row_count() == rows.len()
+            && (0..rows.len())
+                .all(|i| m.row_data(i).is_some_and(|a| {
+                    let b = &rows[i];
+                    a.label == b.label && a.when == b.when
+                }));
+        if same {
+            return;
+        }
+    }
+    ui.set_recents(ModelRc::new(VecModel::from(rows)));
 }
 
 fn refresh_groups(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
@@ -1158,6 +1323,29 @@ fn restore_window_win32() {
 
 #[cfg(not(windows))]
 fn restore_window_win32() {}
+
+/// ¿Está la posición guardada dentro de alguna pantalla? (evita restaurar la
+/// ventana fuera de pantalla si se desconectó un monitor).
+#[cfg(windows)]
+fn pos_on_screen(x: i32, y: i32) -> bool {
+    extern "system" {
+        fn GetSystemMetrics(nindex: i32) -> i32;
+    }
+    const SM_XVIRTUALSCREEN: i32 = 76;
+    const SM_YVIRTUALSCREEN: i32 = 77;
+    const SM_CXVIRTUALSCREEN: i32 = 78;
+    const SM_CYVIRTUALSCREEN: i32 = 79;
+    let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    vw > 0 && vh > 0 && x >= vx - 8 && y >= vy - 8 && x < vx + vw && y < vy + vh
+}
+
+#[cfg(not(windows))]
+fn pos_on_screen(x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < 8000 && y < 8000
+}
 
 /// Parpadea el icono en la barra de tareas de Windows cuando entra una llamada.
 #[cfg(windows)]

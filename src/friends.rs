@@ -17,6 +17,11 @@ pub struct Friend {
     pub volume: f32, // 0..2
     #[serde(default)]
     pub muted: bool,
+    // Beta 5 QoL
+    #[serde(default)]
+    pub fav: bool, // favorito: se fija arriba en la lista de amigos
+    #[serde(default)]
+    pub last_seen: u64, // epoch-seg de la última interacción (llamada, chat, entrada a sala…)
     #[serde(skip)]
     pub selected: bool, // selección de la interfaz, no se guarda
 }
@@ -30,6 +35,16 @@ pub struct Group {
     pub name: String,
     pub members: Vec<String>, // ids en texto
 }
+
+/// Una llamada reciente para «volver a llamar con un clic».
+/// Solo guarda a quién llamaste y cuándo: nunca contenido de conversación.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct RecentCall {
+    pub ids: Vec<String>, // EndpointId en texto (a quién se llamó, sin contar contigo)
+    pub when: u64,         // epoch-seg del final de la llamada
+}
+
+const MAX_RECENTS: usize = 6;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MicPreset {
@@ -106,6 +121,17 @@ pub struct Stored {
     pub win_w: u32,
     #[serde(default)]
     pub win_h: u32,
+    #[serde(default)]
+    pub win_x: i32,
+    #[serde(default)]
+    pub win_y: i32,
+    // Beta 5 QoL
+    #[serde(default = "def_true")]
+    pub auto_level: bool, // igualar volúmenes entre personas (suave, sin amplificar ruido)
+    #[serde(default)]
+    pub ptt_toggle: bool, // PTT por pulsación: una pulsación abre, otra cierra
+    #[serde(default)]
+    pub recent: Vec<RecentCall>, // últimas llamadas (solo a quién y cuándo)
 }
 
 fn def_chat_width() -> f32 {
@@ -166,7 +192,31 @@ impl Default for Stored {
             show_tooltips: true,
             win_w: 1040,
             win_h: 680,
+            win_x: -1,
+            win_y: -1,
+            auto_level: true,
+            ptt_toggle: false,
+            recent: Vec::new(),
         }
+    }
+}
+
+impl RecentCall {
+    /// Registra (o refresca) una llamada reciente en el almacén.
+    /// Deduplica por mismo conjunto de gente y limita la lista a 6 entradas.
+    fn upsert(recents: &mut Vec<RecentCall>, ids: Vec<String>, when: u64) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut sorted = ids.clone();
+        sorted.sort();
+        recents.retain(|r| {
+            let mut rids = r.ids.clone();
+            rids.sort();
+            rids != sorted
+        });
+        recents.insert(0, RecentCall { ids, when });
+        recents.truncate(MAX_RECENTS);
     }
 }
 
@@ -238,6 +288,8 @@ impl Store {
                             name: name.to_string(),
                             volume: 1.0,
                             muted: false,
+                            fav: false,
+                            last_seen: 0,
                             selected: false,
                         });
                     }
@@ -268,6 +320,34 @@ impl Store {
         }
         std::fs::rename(&tmp_path, &final_path)?;
         Ok(())
+    }
+
+    /// Guarda quién participó en una llamada que acaba de terminar
+    /// (para «volver a la última llamada con un clic»).
+    pub fn push_recent(&mut self, ids: Vec<String>) {
+        let when = log::now_secs();
+        RecentCall::upsert(&mut self.settings.recent, ids, when);
+    }
+
+    /// Marca cuándo fue la última vez que supimos de un amigo (presencia local).
+    /// Mantiene la lista ordenada: favoritos arriba, luego los más recientes.
+    pub fn touch_friend(&mut self, id: &EndpointId) {
+        let s = id.to_string();
+        if let Some(f) = self.friends.iter_mut().find(|f| f.id == s) {
+            f.last_seen = log::now_secs();
+        }
+        self.sort_friends();
+    }
+
+    /// Ordenación inteligente de amigos (Beta 5 QoL): primero favoritos,
+    /// luego los más recientes y por último alfabético. La selección viaja
+    /// con cada amigo, así que el índice de la fila sigue siendo válido.
+    pub fn sort_friends(&mut self) {
+        self.friends.sort_by(|a, b| {
+            b.fav.cmp(&a.fav)
+                .then(b.last_seen.cmp(&a.last_seen))
+                .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
     }
 
     pub fn name_for(&self, id: &EndpointId) -> String {
@@ -408,6 +488,78 @@ mod tests {
     }
 
     #[test]
+    fn recent_calls_upsert_dedupe_and_cap() {
+        let id_a = SecretKey::generate().public().to_string();
+        let id_b = SecretKey::generate().public().to_string();
+        let mut s = Store::default();
+        s.push_recent(vec![id_a.clone()]);
+        s.push_recent(vec![id_b.clone()]);
+        assert_eq!(s.settings.recent.len(), 2);
+        assert_eq!(s.settings.recent[0].ids, vec![id_b.clone()], "la más reciente arriba");
+        // repetir a la misma gente refresca, no duplica
+        s.push_recent(vec![id_b.clone()]);
+        assert_eq!(s.settings.recent.len(), 2, "misma gente no se duplica");
+        // la llamada conjunta es OTRA llamada distinta (set ≠) → se apunta
+        s.push_recent(vec![id_a.clone(), id_b.clone()]);
+        assert_eq!(s.settings.recent.len(), 3);
+        // ...y el mismo conjunto en otro orden no vuelve a duplicarse
+        s.push_recent(vec![id_b.clone(), id_a.clone()]);
+        assert_eq!(s.settings.recent.len(), 3, "set idéntico en otro orden no se duplica");
+        // vacío no se apunta (p. ej. llamada que nadie contestó)
+        s.push_recent(Vec::new());
+        assert_eq!(s.settings.recent.len(), 3);
+        // máximo 6 entradas
+        for _ in 0..8 {
+            let id = SecretKey::generate().public().to_string();
+            s.push_recent(vec![id]);
+        }
+        assert!(s.settings.recent.len() <= 6);
+    }
+
+    #[test]
+    fn favorites_and_last_seen_ordering() {
+        let mut s = Store::default();
+        let id_a = SecretKey::generate().public().to_string();
+        let id_b = SecretKey::generate().public().to_string();
+        let id_c = SecretKey::generate().public().to_string();
+        s.friends.push(Friend { id: id_a.clone(), name: "Zeta".into(), volume: 1.0, muted: false, fav: false, last_seen: 100, selected: false });
+        s.friends.push(Friend { id: id_b.clone(), name: "Ana".into(), volume: 1.0, muted: false, fav: false, last_seen: 50, selected: false });
+        s.friends.push(Friend { id: id_c.clone(), name: "Berta".into(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+        s.sort_friends();
+        // favoritos no, sin "visto": orden por lo más reciente y luego alfabético
+        assert_eq!(s.friends[0].name, "Zeta");
+        assert_eq!(s.friends[1].name, "Ana");
+        assert_eq!(s.friends[2].name, "Berta");
+        // un favorito se dispara arriba aunque sea el más viejo
+        s.friends[1].fav = true;
+        s.sort_friends();
+        assert_eq!(s.friends[0].name, "Ana");
+        // touch_friend reordena al toparlo
+        let c: EndpointId = id_c.parse().unwrap();
+        s.friends[0].last_seen = 0; // el favorito se queda arriba igualmente
+        s.touch_friend(&c);
+        assert!(s.friends[0].name == "Ana", "favorito siempre arriba");
+        assert!(s.friends.iter().position(|f| f.name == "Berta").unwrap() < s.friends.iter().position(|f| f.name == "Zeta").unwrap(), "Berta recién vista sube sobre Zeta");
+    }
+
+    #[test]
+    fn recent_calls_survive_save_and_load() {
+        let dir = temp_dir("recientes");
+        let id_a = SecretKey::generate().public().to_string();
+        let mut s = Store::default();
+        s.push_recent(vec![id_a.clone()]);
+        s.settings.auto_level = false;
+        s.settings.ptt_toggle = true;
+        s.save_to_dir(&dir).unwrap();
+        let (loaded, _) = Store::load_from_dir(&dir);
+        assert_eq!(loaded.settings.recent.len(), 1);
+        assert_eq!(loaded.settings.recent[0].ids, vec![id_a]);
+        assert!(!loaded.settings.auto_level);
+        assert!(loaded.settings.ptt_toggle);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn atomic_save_and_load_roundtrip() {
         let dir = temp_dir("roundtrip");
         let id = SecretKey::generate().public().to_string();
@@ -417,6 +569,8 @@ mod tests {
             name: "Pepe".into(),
             volume: 1.25,
             muted: false,
+            fav: false,
+            last_seen: 0,
             selected: true,
         });
         s.save_to_dir(&dir).unwrap();
@@ -463,6 +617,8 @@ mod tests {
             name: "Colega".into(),
             volume: 1.5,
             muted: false,
+            fav: false,
+            last_seen: 0,
             selected: false,
         });
         let backup_path = dir.join("WalkieRust_backup_test.json");

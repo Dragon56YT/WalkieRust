@@ -54,6 +54,8 @@ pub struct Ctl {
     pub mic_muted: AtomicBool,
     pub deafened: AtomicBool,
     pub ptt: AtomicBool,
+    pub ptt_by_key: AtomicBool, // el PTT lo abrió el atajo físico (no el botón en pantalla)
+    pub auto_level: AtomicBool, // Beta 5 QoL: igualar volúmenes entre personas (suave)
     pub test: AtomicBool,
     pub in_call: AtomicBool,
     pub ringing: AtomicBool,
@@ -96,6 +98,8 @@ impl Ctl {
             mic_muted: AtomicBool::new(false),
             deafened: AtomicBool::new(false),
             ptt: AtomicBool::new(false),
+            ptt_by_key: AtomicBool::new(false),
+            auto_level: AtomicBool::new(true),
             test: AtomicBool::new(false),
             in_call: AtomicBool::new(false),
             ringing: AtomicBool::new(false),
@@ -1125,12 +1129,24 @@ fn mixer(
 
         if in_call {
             let master = get_f32(&ctl.master_vol).clamp(0.0, 2.0);
+            let auto_level = ctl.auto_level.load(Ordering::Relaxed);
             let mut g = peers.lock().unwrap();
             for p in g.values_mut() {
+                // Primero se vacía el jitter y se mide el RMS crudo (con
+                // puerta de voz), luego se aplica volumen + igualación.
+                let mut raw = [0f32; CHUNK];
+                let mut acc_raw = 0.0f32;
+                for r in raw.iter_mut() {
+                    let s = p.jitter.pop();
+                    acc_raw += s * s;
+                    *r = s;
+                }
+                let raw_rms = (acc_raw / CHUNK as f32).sqrt();
+                let g_eq = p.leveler.feed(raw_rms, auto_level);
                 let v = if p.muted { 0.0 } else { p.volume * master };
                 let mut acc = 0.0f32;
-                for m in mix.iter_mut() {
-                    let s = p.jitter.pop() * v;
+                for (m, r) in mix.iter_mut().zip(raw.iter()) {
+                    let s = r * v * g_eq;
                     *m += s;
                     acc += s * s;
                 }

@@ -9,7 +9,7 @@ use crate::msg::{Action, UiEvent};
 use crate::net::{self, Hello, Net, NetEvent, ReplyKind};
 use crate::protocol;
 use crate::sounds::Snd;
-use crate::state::{set_f32, Peer, Peers, Recon};
+use crate::state::{set_f32, Leveler, Peer, Peers, Recon};
 use iroh::{endpoint::Connection, EndpointId};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
@@ -152,8 +152,11 @@ fn add_unique_friend(store: &mut Store, id: &EndpointId, desired_name: &str) -> 
         name,
         volume: 1.0,
         muted: false,
+        fav: false,
+        last_seen: 0,
         selected: false,
     });
+    store.sort_friends();
     let _ = store.save();
     true
 }
@@ -357,6 +360,9 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
             None => (s.name_for(&id), 1.0, false),
         }
     };
+    // Presencia local (Beta 5): acabamos de saber de él con certeza.
+    ctx.store.lock().unwrap().touch_friend(&id);
+    let notify_name = name.clone();
     let mut peers = ctx.peers.lock().unwrap();
     if let Some(old) = peers.get(&id) {
         if old.tag != tag {
@@ -375,6 +381,7 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
                 muted,
                 level: 0.0,
                 joined: Instant::now(),
+                leveler: Leveler::new(),
                 tag,
                 rx_frames: 0,
                 remote_rx_frames: 0,
@@ -395,6 +402,7 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
             muted,
             level: 0.0,
             joined: Instant::now(),
+            leveler: Leveler::new(),
             tag,
             rx_frames: 0,
             remote_rx_frames: 0,
@@ -409,11 +417,32 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
     if ctx.ctl.join_leave_sounds.load(Ordering::Relaxed) {
         ctx.snd.join();
     }
-    notify(ctx, "Está en la llamada.");
+    notify(ctx, &format!("{notify_name} está en la llamada."));
 }
 
 /// Todo a Idle: envía despedida (`Q1`), cierra conexiones, vacía estado y avisa a la interfaz.
 fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
+    // Volver a la última llamada con un clic (Beta 5): apuntar a quién se
+    // llamó (presentes + invitados), sin guardar nada más.
+    {
+        let mut ids: Vec<String> = ctx
+            .peers
+            .lock()
+            .unwrap()
+            .keys()
+            .chain(st.allowed.iter())
+            .filter(|id| **id != ctx.net.me)
+            .map(|id| id.to_string())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        if !ids.is_empty() {
+            let mut s = ctx.store.lock().unwrap();
+            s.push_recent(ids);
+            let _ = s.save();
+            ui(ctx, UiEvent::Recents);
+        }
+    }
     for (_, p) in ctx.peers.lock().unwrap().drain() {
         bye_and_close(p.conn);
     }
@@ -605,7 +634,8 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                         notify(ctx, "Ese código ya está en tu lista.");
                         return;
                     }
-                    s.friends.push(Friend { id: id.to_string(), name: name.clone(), volume: 1.0, muted: false, selected: false });
+                    s.friends.push(Friend { id: id.to_string(), name: name.clone(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+                    s.sort_friends();
                     let _ = s.save();
                     drop(s);
                     ui(ctx, UiEvent::Friends);
@@ -628,6 +658,7 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             let mut s = ctx.store.lock().unwrap();
             if let Some(f) = s.friends.iter_mut().find(|f| f.name == old) {
                 f.name = new;
+                s.sort_friends();
                 let _ = s.save();
             }
             drop(s);
@@ -1340,8 +1371,70 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             ui(ctx, UiEvent::SettingsReset);
             notify(ctx, "Ajustes restablecidos (tus amigos y nombre se conservan).");
         }
-        Action::PttDown => ctx.ctl.ptt.store(true, Ordering::Relaxed),
+        Action::PttDown => {
+            ctx.ctl.ptt.store(true, Ordering::Relaxed);
+            ctx.ctl.ptt_by_key.store(false, Ordering::Relaxed);
+        }
         Action::PttUp => ctx.ctl.ptt.store(false, Ordering::Relaxed),
+        // ---- Beta 5 QoL ----
+        Action::Redial(index) => {
+            if st.phase == Phase::Ringing {
+                notify(ctx, "Contesta o rechaza la llamada que te llega.");
+                return;
+            }
+            let ids: Vec<EndpointId> = {
+                let s = ctx.store.lock().unwrap();
+                match s.settings.recent.get(index.max(0) as usize) {
+                    Some(r) => r.ids.iter().filter_map(|i| i.parse().ok()).collect(),
+                    None => Vec::new(),
+                }
+            };
+            if ids.is_empty() {
+                notify(ctx, "Esa llamada reciente ya no está disponible.");
+                return;
+            }
+            let who: String = {
+                let s = ctx.store.lock().unwrap();
+                ids.iter().map(|id| s.name_for(id)).collect::<Vec<_>>().join(", ")
+            };
+            notify(ctx, &format!("Volviendo a llamar a {who}…"));
+            call_ids(ctx, st, &ids);
+        }
+        Action::SetAutoLevel(on) => {
+            ctx.ctl.auto_level.store(on, Ordering::Relaxed);
+            let mut s = ctx.store.lock().unwrap();
+            s.settings.auto_level = on;
+            let _ = s.save();
+        }
+        Action::SetPttToggle(on) => {
+            if on {
+                // al activar el modo alternativo se parte de micro cerrado
+                ctx.ctl.ptt.store(false, Ordering::Relaxed);
+            }
+            let mut s = ctx.store.lock().unwrap();
+            s.settings.ptt_toggle = on;
+            let _ = s.save();
+        }
+        Action::ToggleFriendFav(name) => {
+            {
+                let mut s = ctx.store.lock().unwrap();
+                let Some(f) = s.friends.iter_mut().find(|f| f.name == name) else {
+                    return;
+                };
+                f.fav = !f.fav;
+                s.sort_friends();
+                let _ = s.save();
+            }
+            ui(ctx, UiEvent::Friends);
+        }
+        Action::SaveWindowState(w, h, x, y) => {
+            let mut s = ctx.store.lock().unwrap();
+            s.settings.win_w = w;
+            s.settings.win_h = h;
+            s.settings.win_x = x;
+            s.settings.win_y = y;
+            let _ = s.save();
+        }
         Action::Shutdown => {}
     }
 }
@@ -1400,7 +1493,16 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
         }
         NetEvent::Incoming(id, conn, hello, tag) => match hello {
             Hello::Invite(members) => {
-                let known = ctx.store.lock().unwrap().friend(&id).is_some();
+                let known = {
+                    let mut s = ctx.store.lock().unwrap();
+                    if s.friend(&id).is_some() {
+                        // Presencia local (Beta 5): nos acaba de llamar → está conectado.
+                        s.touch_friend(&id);
+                        true
+                    } else {
+                        false
+                    }
+                };
                 if !known {
                     close_conn(&conn);
                     notify(ctx, "Llamada de un desconocido: rechazada.");
@@ -1675,6 +1777,7 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
             if !allowed {
                 return;
             }
+            ctx.store.lock().unwrap().touch_friend(&id);
             let from = name_for(ctx, &id);
             ui(ctx, UiEvent::Chat { from, text, mine: false });
         }
@@ -2033,6 +2136,8 @@ mod tests {
                     name: friend_name.into(),
                     volume: 1.0,
                     muted: false,
+                    fav: false,
+                    last_seen: 0,
                     selected: true,
                 });
                 let store = Arc::new(Mutex::new(store));
@@ -2206,6 +2311,8 @@ mod tests {
                     name: friend_name.into(),
                     volume: 1.0,
                     muted: false,
+                    fav: false,
+                    last_seen: 0,
                     selected: true,
                 });
                 let store = Arc::new(Mutex::new(store));
@@ -2302,12 +2409,14 @@ mod tests {
                 let mut store = Store::default();
                 for (fid, name, sel) in friends {
                     store.friends.push(Friend {
-                        id: fid.to_string(),
-                        name: name.into(),
-                        volume: 1.0,
-                        muted: false,
-                        selected: sel,
-                    });
+                    id: fid.to_string(),
+                    name: name.into(),
+                    volume: 1.0,
+                    muted: false,
+                    fav: false,
+                    last_seen: 0,
+                    selected: sel,
+                });
                 }
                 let store = Arc::new(Mutex::new(store));
                 let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
@@ -2436,12 +2545,14 @@ mod tests {
                 let mut store = Store::default();
                 if let Some((fid, name)) = friend {
                     store.friends.push(Friend {
-                        id: fid.to_string(),
-                        name: name.into(),
-                        volume: 1.0,
-                        muted: false,
-                        selected: true,
-                    });
+                    id: fid.to_string(),
+                    name: name.into(),
+                    volume: 1.0,
+                    muted: false,
+                    fav: false,
+                    last_seen: 0,
+                    selected: true,
+                });
                 }
                 let store = Arc::new(Mutex::new(store));
                 let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
@@ -2531,6 +2642,8 @@ mod tests {
                     name: name.into(),
                     volume: 1.0,
                     muted: false,
+                    fav: false,
+                    last_seen: 0,
                     selected: true,
                 });
                 let store = Arc::new(Mutex::new(store));
@@ -2866,6 +2979,8 @@ mod tests {
                     name: name.into(),
                     volume: 1.0,
                     muted: false,
+                    fav: false,
+                    last_seen: 0,
                     selected: true,
                 });
                 let store = Arc::new(Mutex::new(store));

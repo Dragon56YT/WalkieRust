@@ -77,6 +77,12 @@ pub enum Action {
     PttDown,
     PttUp,
     Shutdown,        // cierre limpio de la app: envía Q1 antes de salir
+    // Beta 5 QoL: últimas llamadas, igualar volúmenes, favoritos y PTT
+    Redial(usize),           // volver a llamar a la llamada reciente nº i
+    SetAutoLevel(bool),      // igualar volúmenes entre personas (suave)
+    SetPttToggle(bool),      // PTT por pulsación (una abre, otra cierra)
+    ToggleFriendFav(String), // marcar/desmarcar favorito por nombre
+    SaveWindowState(u32, u32, i32, i32), // recordar tamaño y posición de la ventana
 }
 
 /// Eventos que la lógica/envío envían a la interfaz.
@@ -120,7 +126,10 @@ pub enum UiEvent {
         path: String,
         mine: bool,
     },
+    // `Hotkey` solo lo envía el hilo de atajos de Windows.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Hotkey(usize, String),
     SettingsReset,
     Screen(i32), // 0 amigos, 1 llamada, 2 ajustes
+    Recents,     // recargar la lista de últimas llamadas
 }

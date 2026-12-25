@@ -6,6 +6,7 @@
 
 mod audio;
 mod call;
+mod deeplink; // Beta 5 QoL: enlace walkie:// y instancia única
 mod diag; // TEMP-TEST: eliminar tras terminar las pruebas entre sobremesa y portátil
 mod friends;
 mod hotkeys;
@@ -33,6 +34,16 @@ use std::sync::{Arc, Mutex};
 fn main() {
     log::init();
     diag::init_session(); // TEMP-TEST
+
+    // Beta 5 QoL: enlace rápido walkie:// (abrir invitaciones con 1 clic) e
+    // instancia única (evitar abrir la app dos veces por accidente).
+    let args: Vec<String> = std::env::args().collect();
+    let deep_link = deeplink::parse_walkie_url(&args);
+    if deep_link.is_none() && !deeplink::single_instance() {
+        // ya estaba abierta: su ventana vuelve al frente y nosotros salimos.
+        std::process::exit(0);
+    }
+    deeplink::register_protocol();
 
     let (loaded_store, store_warn) = friends::Store::load_checked();
     let store = Arc::new(Mutex::new(loaded_store));
@@ -79,6 +90,7 @@ fn main() {
             engine.ctl.mic_muted.store(s.settings.last_mic_muted, Ordering::Relaxed);
         }
         engine.ctl.ptt_tail_ms.store(s.settings.ptt_tail_ms, Ordering::Relaxed);
+        engine.ctl.auto_level.store(s.settings.auto_level, Ordering::Relaxed);
         set_f32(&engine.ctl.threshold, s.settings.threshold * s.settings.threshold * 0.25);
         set_f32(&engine.ctl.sounds, s.settings.sounds);
         let (i, o) = (s.settings.input.clone(), s.settings.output.clone());
@@ -86,6 +98,13 @@ fn main() {
         engine.set_devices(i, o);
     }
     engine.start();
+
+    // Beta 5 QoL: si nos abrieron con un enlace walkie://, entrar a la sala
+    // directamente (la acción se procesa en cuanto la lógica está lista).
+    if let Some(ticket) = deep_link {
+        let _ = ui_tx.send(UiEvent::Status("Abriendo invitación…".into()));
+        let _ = act_tx.send(msg::Action::JoinRoom(ticket));
+    }
 
     // Atajos pasivos en Windows (no consumen ni roban la tecla al juego)
     hotkeys::start(store.clone(), engine.ctl.clone(), snd.clone(), ui_tx.clone(), hot_rx);

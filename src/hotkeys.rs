@@ -7,11 +7,15 @@ use crate::audio::Ctl;
 use crate::friends::Store;
 use crate::msg::UiEvent;
 use crate::sounds::Snd;
+#[cfg(windows)]
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender as StdSender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+#[cfg(windows)]
+use std::time::{Duration, Instant};
 
+// `Capture` y su campo solo se leen en el bloque de Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub enum HotCmd {
     Capture(usize), // 0 ptt, 1 silenciar, 2 ensordecer
     Clear(usize),
@@ -115,6 +119,7 @@ pub fn start(
                 let mut prev = [false; 3];
                 let mut capturing: Option<usize> = None;
                 let mut cap_wait_release = false;
+                let mut ptt_lost_since: Option<Instant> = None;
 
                 loop {
                     let any_bound = binds.iter().any(|b| b.is_some());
@@ -189,7 +194,20 @@ pub fn start(
                         if down != prev[i] {
                             prev[i] = down;
                             match i {
-                                0 => ctl.ptt.store(down, Ordering::Relaxed),
+                                0 => {
+                                    // PTT por pulsación (Beta 5 QoL): una pulsación
+                                    // abre, otra cierra; soltar la tecla no cierra.
+                                    if store.lock().map(|s| s.settings.ptt_toggle).unwrap_or(false) {
+                                        if down {
+                                            let next = !ctl.ptt.load(Ordering::Relaxed);
+                                            ctl.ptt.store(next, Ordering::Relaxed);
+                                        }
+                                    } else {
+                                        ctl.ptt.store(down, Ordering::Relaxed);
+                                    }
+                                    ctl.ptt_by_key.store(down, Ordering::Relaxed);
+                                    ptt_lost_since = None;
+                                }
                                 1 if down => {
                                     let was = ctl.mic_muted.fetch_xor(true, Ordering::Relaxed);
                                     snd.mute_cue(!was);
@@ -200,6 +218,29 @@ pub fn start(
                                 }
                                 _ => {}
                             }
+                        }
+                    }
+
+                    // PTT Safety Release (Beta 5 QoL): si el micro quedó abierto
+                    // por el atajo físico (modo mantener) y la tecla ya NO está
+                    // pulsada, se libera solo para no quedarte transmitiendo
+                    // (pasa si un juego se come el evento de soltar).
+                    if let Some(vk) = binds[0] {
+                        let stuck = ctl.ptt.load(Ordering::Relaxed)
+                            && ctl.ptt_by_key.load(Ordering::Relaxed)
+                            && !is_down(vk);
+                        if stuck {
+                            let since = *ptt_lost_since.get_or_insert(Instant::now());
+                            if since.elapsed() >= Duration::from_millis(600) {
+                                ctl.ptt.store(false, Ordering::Relaxed);
+                                ptt_lost_since = None;
+                                let _ = ui.send(UiEvent::Note(
+                                    "PTT liberado por seguridad (se perdió la tecla).".into(),
+                                    false,
+                                ));
+                            }
+                        } else {
+                            ptt_lost_since = None;
                         }
                     }
                 }

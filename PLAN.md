@@ -1,4 +1,4 @@
-# WalkieRust (v0.3.0-dev): guía técnica para cualquier IA
+# WalkieRust (v0.9.0-beta5): guía técnica para cualquier IA
 
 > Este archivo está escrito para las IAs que desarrollan el proyecto.
 > El seguimiento legible para Alejandro está en `PROGRESO.md` (mantener ambos sincronizados).
@@ -190,35 +190,67 @@ Mantener la interfaz actual (solo añadir controles mínimos: eco, prueba en sol
 - **UI/QoL (filtrado ChatGPT):** divisoria **ajustable** llamada/chat, **chat colapsable**, recordar **tamaño/posición/monitor**, **modo compacto/foco**, **silenciar a todos** en 1 clic, **activar/desactivar sonidos de entrar/salir y avisos en llamada**, **confirmación opcional al colgar**, **elegir minimizar a bandeja vs salir (`Q1`)**, **restablecer categoría de ajustes**, **enlaces `https://` clicables** (abre navegador, sin webview), **tooltips opcionales** y errores con solución clara.
 - **Bandeja del sistema** (ocultarse junto al reloj de Windows con consumo ~0).
 - **Overlay sobre el juego** (ventana aparte click-through, solo quién habla y silenciado, auto-ocultable, atajo rápido, 0 inyección).
+- **Icono definitivo** (26/12): `assets/icon.ico` multicapa incrustado en el `.exe` con `winresource` (solo build, 0 RAM/CPU de ejecución; en Linux no-op). winit, la bandeja y el explorador usan el recurso ID 1. Logo también en `README.md`. NOTA: añade una dependencia de BUILD (`winresource`, ya en `Cargo.lock` para CI con `--locked`).
+- **Lecciones Slint grabadas a fuego para futuras IAs (bugs reales de la 4.2, arreglados en 4.3):**
+  1. Un hijo suelto dentro de un `Rectangle` (fuera de layout) **sin `x:`/`y:` explícitos queda CENTRADO**, no en (0,0). El relleno de los sliders debe llevar `x: 0px` y el carril `x: 0px; width: 100%`, o la gorra y el relleno se desincronizan (fue el bug «las barras no se mueven acorde al selector»).
+  2. Un `Rectangle` con `width:` en un `HorizontalLayout` puede recibir MÁS ancho si su contenido interior eleva el mínimo (las burbujas del chat sin wrap). Fijar con `min-width` + `max-width` iguales al ancho deseado (Slint no permite `width` junto a `min/max`).
+  3. Los `Text` de anchura variable llevan SIEMPRE `overflow: TextOverflow.elide` si comparten fila con controles, o el layout los desborda («textos fuera de cajas»).
+  4. La mesa de mezclas vertical (tiras de ancho fijo por participante) **desborda** con 5+ personas y chat abierto: la pantalla de llamada es ahora un **rack de filas horizontales** (una por persona, ancho adaptativo, scroll vertical si hiciera falta).
 
-### Beta 5 — Compartir pantalla / vídeo *(última función de Beta)*
-- P2P opcional bajo demanda (apagado por defecto, 0 coste apagado).
-- Evaluar `iroh-live` (MoQ sobre `iroh`) y `windows-capture` (Windows Graphics Capture / DXGI), aislado del canal de voz.
+### Beta 5 — QoL 1: últimas llamadas, igualar volúmenes, walkie:// y presencia local *(v0.9.0-beta5, COMPILADA)*
+- **Volver a la última llamada con un clic:** al colgar se apunta a quién se llamó (`Store.recent`, máx. 6, deduplicado por conjunto, sin guardar contenido de chat). En Amigos salen chips «↻ gente · hace X»: clic = rellamar a esa gente (grupo o persona). `RecentCall` en `friends.rs` + `Action::Redial(i)`.
+- **Igualar volúmenes entre personas (suave, opcional):** `Leveler` por participante en `state.rs` — EMA del RMS **solo de tramas con voz** (puerta 0.012), rampa máx. 20 %/s hacia un objetivo común, corrección 0.5–2× que **solo se aplica durante voz** (rodilla suave: el ruido de fondo NUNCA se amplifica). Corre dentro del bucle de mezcla: 0 hilos, 0 paquetes, 0 memoria extra. Ajuste «Igualar volúmenes (suave)» en Ajustes (por defecto ON).
+- **Enlace rápido `walkie://`:** `src/deeplink.rs` — argumento `walkie://…` al arrancar entra directo a la sala; registro idempotente del protocolo en `HKCU\Software\Classes\walkie` (FFI Reg*, sin deps nuevas, fallo silencioso) para que un clic en el enlace abra la app; **instancia única** con mutex con nombre (trae al frente la ventana viva si ya estaba abierta; con enlace SÍ se permite 2.ª para entrar a la sala).
+- **Ver quién está conectado / en llamada / no molestar (presencia local, 0 sondeo de red):** `Friend.last_seen` se toca cuando un amigo nos llama / entra / chatea; chips «EN LLAMADA» para quien está en tu llamada; «hace X min» bajo el código; DND propio visible en el dock. **Favoritos** (★ por amigo) + **ordenación inteligente**: favoritos → más recientes → alfabético (la selección viaja con el amigo, el índice de fila sigue válido). Sin polling: refresco de «hace X» cada ~36 s solo con datos ya en memoria.
+- **PTT:** modo **por pulsación** (una abre, otra cierra; ajuste nuevo) + **Safety Release** (si el micro quedó abierto por el atajo físico y la tecla ya no está pulsada >600 ms, se libera solo con aviso) — cubre el caso «el juego se comió el keyup».
+- **Recordar ventana:** tamaño y posición se guardan al cerrar/salir y se restauran al arrancar (con comprobación de que la posición sigue en pantalla, `GetSystemMetrics`), tamaño mínimo respetado según DPI.
+- **Icono del logo en la cabecera** junto a «WALKIERUST» (Image embebida, 22 px, discreto) + avisos de quien entra con su nombre («Rubén está en la llamada.»).
+- **CI:** `.github/workflows/build.yml` — en cada push compila el `.exe` (artefacto) y **en etiquetas `v*` publica GitHub Release con el `.exe` versionado** (tests E2E en CI con `--test-threads=2`, no bloquean el exe).
+
+### Beta 6 — Pantalla/vídeo + QoL 2 *(plan)*
+- Compartir pantalla / vídeo (P2P opcional bajo demanda, apagado por defecto, 0 coste apagado; evaluar `iroh-live` MoQ y `windows-capture`).
+- QoL 2 (filtrado ChatGPT): **conmutación rápida de micro/auriculares desde la llamada** (4), **llamada en espera** (8), **reconexión rápida con un clic** (9), **volumen temporal con restablecer** (13), **editar grupos guardados** (24), **menú contextual de contacto** (26), **siempre encima** (5), **modo gaming** (7), **sondeo «¿quién está?» manual** (presencia remota bajo demanda, 0 polling), avisos de dispositivo desaparecido (53/54), ajustes: buscador (38), panel rápido (39), presets (44), recuperar monitor (46).
 
 **Cierre de Beta:** dos semanas de uso real sin fallos graves; latencia < 40 ms añadidos; CPU < 2 % en llamada de 4 (~0 % en reposo); RAM < 80 MB.
 
 ## 1.0: completa y pulida
-1. **Volver a la última llamada / últimos 3-5 contactos o grupos** `[MEJORA]` (historial local mínimo de llamadas, sin historial de chat).
-2. **Primer arranque guiado:** nombre, micro, prueba rápida (verifica nivel y saturación), código de amigo.
-3. **Igualar volumen entre personas (opcional) `[MEJORA]`:** compresor/normalizador suave solo cuando hay voz (respetando el volumen manual de cada amigo).
-4. **Aviso de versión nueva `[MEJORA]`:** consulta ligera a GitHub Releases una vez al arrancar (timeout corto, sin molestar sin internet) o botón manual; botón abre la descarga.
-5. **Enlace rápido `walkie://` opcional `[NUEVO]`** para abrir invitaciones con 1 clic en Windows.
+1. **Primer arranque guiado:** nombre, micro, prueba rápida (verifica nivel y saturación), código de amigo.
+2. **Aviso de versión nueva `[MEJORA]`:** consulta ligera a GitHub Releases una vez al arrancar (timeout corto, sin molestar sin internet) o botón manual; botón abre la descarga.
+3. **Bandeja del sistema completa (filtrado ChatGPT):** icono dinámico por estado (27), controles rápidos en el menú (28: ensordecer, DND, copiar invitación, colgar) y tooltip de estado (37); aceptar/rechazar llamadas desde la notificación de Windows (29).
+4. **Overlay configurable (30–36):** esquina, opacidad, tamaño, monitor, qué información muestra, auto-ocultar (el indicador PTT del overlay ya existe).
+5. **Ajustes inteligentes:** avanzado/básico (40), explicaciones de cada ajuste con impacto real (41), restablecer por categoría (42), consejos de primera vez (43), sin animaciones (48).
 6. **Acabado y accesibilidad (filtrado ChatGPT):** color de acento, escala de UI / tamaño de fuente, alto contraste, idioma (ES/EN si se abre código), deshacer borrado de amigo/grupo (toast 5 s), Markdown básico (`*`, `_`, `` ` ``), responder/borrar mensaje propio y buscar en el chat de la sesión.
-7. **Pulido final:** icono definitivo, README claro, revisión de licencia de Slint, checklist de pruebas en Windows limpio.
+7. **Auditoría DPI (47/64) — 100/125/150/200 % — y checklist formal de las garantías de UI (63: sin desbordes, 62: auto-layout de participantes, 66–75: coherencia de controles/focus/hover/disabled/espaciado/sin saltos).**
+8. **Pulido final:** README claro, revisión de licencia de Slint, checklist de pruebas en Windows limpio.
+
+> Nota: «Volver a la última llamada», «igualar volúmenes» y el enlace `walkie://` estaban en 1.0 y se adelantaron a Beta 5 a petición de Alejandro (26/12/2026).
 
 ## Posteriores (después de la 1.0)
 1. **Susurro a una persona** manteniendo una tecla.
-2. **Estado de amigos** (conectado, en llamada, no molestar), sin servidor.
-3. **Temas claros/personalizados y transparencia de ventana principal.**
-4. **Audio ducking en Windows** (bajar otras apps al hablar alguien vía sesiones WASAPI) y **AGC2 muy suave opcional** (`sonora`).
-5. **Imágenes/capturas ligeras en chat (opcional, bajo demanda):** pegar `Ctrl+V` / arrastrar, vista previa y guardar, con compresión y tope de RAM (borrado al colgar).
-6. **Bloques de código, editar/fijar mensaje temporal y QR de sala (si se porta a móvil).**
-7. **Ocultar IP usando solo repetidor** (opcional; avisar de peor latencia y límites de repetidores públicos de `iroh`).
-8. **Actualización automática** (obligatorio verificar firma/SHA-256 antes de ejecutar nada).
-9. **2.0 (dividido para no bloquearse) `[MEJORA]`:**
+2. **Temas claros/personalizados y transparencia de ventana principal.**
+3. **Audio ducking en Windows** (bajar otras apps al hablar alguien vía sesiones WASAPI) y **AGC2 muy suave opcional** (`sonora`).
+4. **Bloques de código, editar/fijar mensaje temporal y QR de sala (si se porta a móvil).**
+5. **Ocultar IP usando solo repetidor** (opcional; avisar de peor latencia y límites de repetidores públicos de `iroh`).
+6. **Actualización automática** (obligatorio verificar firma/SHA-256 antes de ejecutar nada).
+7. **2.0 (dividido para no bloquearse) `[MEJORA]`:**
    - **2.0a:** caja de efectos cortos/sonidos dentro del mezclador.
    - **2.0b:** compartir música del sistema con atenuación (ducking) al hablar (evaluar WASAPI loopback, estéreo, bitrate y respeto a condiciones de la fuente).
    - **2.0c:** moduladores de voz (último por riesgo de latencia y calidad).
+
+## HOJA DE RUTA QoL — filtrado de las 75 ideas de ChatGPT (26/12/2026, Alejandro pidió repartirlas)
+> Números = lista de Alejandro. Reglas de corte: nada que añada polling continuo, RAM, hilos ni paquetes; todo apagado = 0 coste.
+
+**✔ Ya estaba hecho (no se rehace):** 2 mute local por persona · 3 volumen por amigo recordado · 12 feedback visual de PTT (lámpara EN AIRE + overlay) · 19 nombres locales (renombrar) · 20 última interacción (Beta 5) · 21 últimas llamadas (Beta 5) · 22 llamar desde la ficha · 23 llamada de grupo en 1 clic · 50 confirmación de copia (toasts) · 55 detección de invitación (PEGAR Y ENTRAR, por diseño sin olfatear el portapapeles) · 59 avisos no bloqueantes (raíl, caducan solos) · 61 responsive (auditoría 4.3) · 65 tamaño mínimo de ventana (860×560) · 67 sliders coherentes (arreglado 4.3) · 69/70/72/73 estados hover/vacío/espaciado auditados · 6 modo compacto (foco básico).
+
+**Ahora en Beta 5 (v0.9.0-beta5, hecho):** volver a la última llamada con un clic (redial) · igualar volúmenes suave sin subir ruido · walkie:// con 1 clic + instancia única (56) · ver quién está conectado/en llamada local (chips + «hace X») · 17 favoritos · 18 fijados (favoritos arriba) · 25 ordenación inteligente · 10 PTT safety release · 11 PTT toggle · 15 feed de eventos (avisos al entrar/salir con nombre) · 45 recordar ventana · icono del logo en la cabecera.
+
+**Beta 6 (QoL 2 + pantalla/vídeo):** 4 cambiar micro/auriculares desde la llamada · 5 siempre encima · 7 modo gaming · 8 llamada en espera · 9 reconexión rápida · 13 volumen temporal · 24 editar grupos · 26 menú contextual de contacto · 38 buscador de ajustes · 39 panel de ajustes rápido · 44 presets (gaming/escritorio) · 46 recuperar monitor · 53/54 avisos de dispositivo desaparecido y vuelta al predeterminado · 57 recordar preferencias de acciones · 58/60 rematar estados de botones y feedback · presencia remota «¿quién está?» bajo demanda (botón manual, 0 polling).
+
+**1.0:** guía la primera vez · aviso de versión nueva · 27 icono de bandeja dinámico · 28 controles rápidos en bandeja · 29 aceptar/rechazar desde notificación de Windows · 30–33 posición/opacidad/tamaño/monitor del overlay · 34 qué muestra el overlay · 35 auto-ocultar · 36 indicador PTT del overlay (mejorar) · 37 tooltip de estado en bandeja · 40 ajustes avanzados separados · 41 explicación de cada ajuste · 42 restablecer por categoría · 43 consejos de primera vez · 47/64 auditoría DPI 100–200 % · 48 sin animaciones · 49 interfaz contextual · 14 diagnóstico de micrófono por persona · 16 acciones rápidas al pulsar participante · 51 deshacer · 52 recuperación de errores con botón de solución · 62 auto-layout de participantes · 63 garantía sin desbordes · 66/68/74/75 coherencia de tamaños/foco/sin saltos/estabilidad de resize · 71 transiciones ligeras.
+
+**Después de la 1.0:** susurro · temas · ocultar IP (solo repetidor) · auto-actualización · 2.0 por partes (efectos, música con ducking, voces).
+
+**Descartadas (contrarias a los átomos o ya cubiertas):** presencia continua con sondeo periódico (viola 0 polling → sustituida por sonda manual) · subida agresiva automática de volumen (ya la cubre el igualador con puerta de voz) · puerta de ruido aparte (modo «por voz») · contraseña de sala (secreto + aprobación) · perfiles de audio complejos · monitor de recursos en pantalla.
 
 ## Descartado (no implementar sin que Alejandro lo pida)
 - **ChatGPT #118–#123 (herramientas de desarrollo):** generador QR genérico, selector de color, JSON formatter, text diff, timestamp converter, analizador de texto. *Fuera de tema en una app de voz para jugar.*
