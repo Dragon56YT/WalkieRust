@@ -1,22 +1,24 @@
 // WalkieRust v.Dev: amigos y llamadas en grupo. Ver PLAN.md.
+mod jitter;
+
+use jitter::{boost_thread, Jitter};
 use anyhow::{bail, Context, Result};
 use bytes::Bytes;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use iroh::{endpoint::{presets, Connection}, Endpoint, EndpointId, SecretKey};
-use std::{collections::{BTreeMap, HashMap, HashSet, VecDeque}, io::BufRead, path::PathBuf,
+use std::{collections::{BTreeMap, HashMap, HashSet}, io::BufRead, path::PathBuf,
     sync::{Arc, Mutex}, time::{Duration, Instant}};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-const ALPN: &[u8] = b"walkierust/dev2";
+const ALPN: &[u8] = b"walkierust/dev3";
 const RATE: f64 = 24_000.0;
 const CHUNK: usize = 120; // 5 ms
-const MAX_BUFFER: usize = 1920; // 80 ms
 const MAX_PEOPLE: usize = 10;
 const AUDIO: u8 = 0;
 const PING: u8 = 1;
 const PONG: u8 = 2;
 
-type Buffers = Arc<Mutex<HashMap<EndpointId, VecDeque<f32>>>>;
+type Buffers = Arc<Mutex<HashMap<EndpointId, Jitter>>>;
 type Pings = Arc<Mutex<HashMap<EndpointId, f64>>>;
 
 /// Remuestreo lineal. step = frecuencia de entrada / frecuencia de salida
@@ -54,13 +56,18 @@ fn audio(tx: UnboundedSender<Vec<u8>>, buffers: Buffers) -> Result<(cpal::Stream
     }
     let ic = in_cfg.channels() as usize;
     let mut down = Resampler::new(in_cfg.sample_rate().0 as f64 / RATE);
-    let mut chunk = vec![AUDIO];
+    let mut chunk = vec![AUDIO, 0, 0, 0, 0];
+    let mut seq = 0u32;
+    let (mut in_boost, mut out_boost) = (false, false);
     let input = mic.build_input_stream(&in_cfg.config(), move |data: &[f32], _: &cpal::InputCallbackInfo| {
+        if !in_boost { boost_thread(); in_boost = true; }
         for frame in data.chunks(ic) {
             down.push(frame.iter().sum::<f32>() / ic as f32, |s| {
                 chunk.extend_from_slice(&((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes());
-                if chunk.len() > CHUNK * 2 {
-                    let _ = tx.send(std::mem::replace(&mut chunk, vec![AUDIO]));
+                if chunk.len() >= 5 + CHUNK * 2 {
+                    chunk[1..5].copy_from_slice(&seq.to_le_bytes());
+                    seq += 1;
+                    let _ = tx.send(std::mem::replace(&mut chunk, vec![AUDIO, 0, 0, 0, 0]));
                 }
             });
         }
@@ -68,9 +75,10 @@ fn audio(tx: UnboundedSender<Vec<u8>>, buffers: Buffers) -> Result<(cpal::Stream
     let oc = out_cfg.channels() as usize;
     let mut up = Resampler::new(RATE / out_cfg.sample_rate().0 as f64);
     let output = speaker.build_output_stream(&out_cfg.config(), move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+        if !out_boost { boost_thread(); out_boost = true; }
         let mut all = buffers.lock().unwrap();
         for frame in data.chunks_mut(oc) {
-            let v = up.pull(|| all.values_mut().filter_map(|q| q.pop_front()).sum::<f32>().clamp(-1.0, 1.0));
+            let v = up.pull(|| all.values_mut().map(|j| j.pop()).sum::<f32>().clamp(-1.0, 1.0));
             frame.fill(v);
         }
     }, |e| eprintln!("error de salida: {e}"), None)?;
@@ -127,11 +135,10 @@ fn read_peer(conn: Connection, buffers: Buffers, pings: Pings, start: Instant, t
             match packet.first() {
                 Some(&AUDIO) => {
                     if !heard { heard = true; let _ = tx.send(Event::Joined(id)); }
-                    let mut all = buffers.lock().unwrap();
-                    let q = all.entry(id).or_default();
-                    q.extend(packet[1..].chunks_exact(2)
-                        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / i16::MAX as f32));
-                    while q.len() > MAX_BUFFER { q.pop_front(); }
+                    if packet.len() == 5 + CHUNK * 2 {
+                        let seq = u32::from_le_bytes([packet[1], packet[2], packet[3], packet[4]]);
+                        buffers.lock().unwrap().entry(id).or_default().push(seq, &packet[5..]);
+                    }
                 }
                 Some(&PING) => {
                     let mut p = packet.to_vec();
@@ -218,14 +225,19 @@ async fn run() -> Result<()> {
     let mut ringing: Option<(Connection, Vec<EndpointId>)> = None;
     let mut streams = None;
     let mut timer = tokio::time::interval(Duration::from_secs(2));
+    // La voz sale por su propia tarea, sin esperar a la consola
+    let live: Arc<Mutex<Vec<Connection>>> = Default::default();
+    let targets = live.clone();
+    tokio::spawn(async move {
+        while let Some(packet) = mic_rx.recv().await {
+            let packet = Bytes::from(packet);
+            for c in targets.lock().unwrap().iter() { let _ = c.send_datagram(packet.clone()); }
+        }
+    });
 
     loop {
         let mut join: Vec<Connection> = Vec::new();
         tokio::select! {
-            Some(packet) = mic_rx.recv() => {
-                let packet = Bytes::from(packet);
-                for c in peers.values() { let _ = c.send_datagram(packet.clone()); }
-            }
             _ = timer.tick() => {
                 let mut p = vec![PING];
                 p.extend_from_slice(&(start.elapsed().as_micros() as u64).to_le_bytes());
@@ -307,7 +319,10 @@ async fn run() -> Result<()> {
                             },
                             ["n"] => if let Some((c, _)) = ringing.take() { c.close(0u32.into(), b"no"); },
                             ["ping"] => for (id, ms) in pings.lock().unwrap().iter() {
-                                if peers.contains_key(id) { println!("{}: {ms:.0} ms", name(id)); }
+                                if peers.contains_key(id) {
+                                    let (buf, cuts) = buffers.lock().unwrap().get(id).map(|j| (j.target * 5, j.cuts)).unwrap_or_default();
+                                    println!("{}: ping {ms:.0} ms, buffer {buf} ms, cortes {cuts}", name(id));
+                                }
                             },
                             ["colgar"] => {
                                 for (_, c) in peers.drain() { c.close(0u32.into(), b"fin"); }
@@ -334,6 +349,7 @@ async fn run() -> Result<()> {
                 }
             }
         }
+        *live.lock().unwrap() = peers.values().cloned().collect();
     }
     endpoint.close().await;
     Ok(())

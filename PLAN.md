@@ -3,6 +3,7 @@
 ## PRIORIDAD ABSOLUTA (manda sobre todo lo demás)
 1. Latencia mínima y sin cortes. 2. Consumo mínimo. Ninguna función se acepta si los empeora sin que Alejandro lo apruebe.
 - Objetivo: menos de 40 ms añadidos por la app (boca a oído, sin contar la red). Medirlo, no suponerlo.
+- Escrito en src/jitter.rs (comprobar): buffer adaptativo, deriva, MMCSS, envío aparte. Protocolo de audio: [0, seq u32, 240 bytes PCM].
 - Pendiente antes de la fase 3: búfers WASAPI de baja latencia (IAudioClient3), hilo de audio con prioridad MMCSS, buffer circular sin bloqueos ni reservas de memoria, jitter buffer adaptativo (sustituye el tope fijo de 80 ms, que puede acumular retraso), corrección de deriva de reloj, audio fuera del bucle general de Tokio.
 - Cada filtro (ruido, eco) debe medir su coste y poder apagarse.
 
@@ -67,3 +68,30 @@ Orientativo, por dificultad; no son pruebas comparativas.
 | Revisar cada fase antes de cerrarla | Claude, si es posible |
 
 Gemini (Helium): empezar por tareas pequeñas y aisladas y revisar el resultado.
+
+## Ampliación de funciones (pedida por Alejandro)
+Todas respetan la PRIORIDAD ABSOLUTA.
+
+**Fase 2 (llamadas fiables)**
+- Reconexión automática si se corta, durante 30 s, sin volver a llamar.
+- Invitar a alguien con la llamada en curso.
+- Aviso claro si el otro tiene una versión incompatible, rechaza, está ocupado o no contesta.
+
+**Fase 3 (audio y pruebas)**
+- Prueba de micro (oírse a uno mismo) y medidor de nivel.
+- Aviso "estás silenciado" si habla con el micro apagado.
+- Ensordecer (silenciar todo) con atajo.
+- Botón "Guardar informe": versión, dispositivos, ping, búfer y cortes en un .txt para pasarlo a una IA. Sin claves ni IPs.
+
+**Fase 4 (comodidad)**
+- Grupos guardados: llamar a "squad" con un clic.
+- Estado de amigos: conectado, en llamada, no molestar (solo consulta directa, sin servidor propio).
+- Tono de llamada y sonidos de entrar/salir, con volumen propio.
+- En el chat, detectar códigos de sala y copiarlos con un clic.
+- Indicador de calidad y de conexión directa o por repetidor.
+
+**Fase 5 (extras de juego)**
+- Overlay pequeño con quién habla (medir su efecto en FPS; apagado por defecto).
+- Susurro: hablar solo a una persona manteniendo una tecla.
+- Volumen y silencio recordados por amigo.
+- Color de acento a elegir.
