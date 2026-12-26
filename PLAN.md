@@ -116,8 +116,9 @@ Marcas: `[NUEVO]` idea añadida; `[MEJORA]` idea existente rediseñada/afinada; 
 - Validación integral *(hecha en sandbox: 51/51 tests no-red, clippy 0 avisos, fmt limpio, Release de 24 MB; PENDIENTE: Windows real y prueba con dos PCs)*.
 Sin funcionalidades nuevas y sin cambio de versión.
 
-**SIGUIENTE · Beta 0.11 — Screen Sharing, Audio & Diagnostics**
+**SIGUIENTE · Beta 0.11 — Screen Sharing, Audio & Diagnostics** *(v0.11.0 · Multimedia & Diagnostics — especificación íntegra de Alejandro en «BETA 0.11 — ESPECIFICACIÓN COMPLETA», sección siguiente)*
 - Compartir pantalla y vídeo: selección de ventana, monitor y región (candidatos ya anotados: `windows-capture` + `iroh-live` MoQ; 0 coste apagado).
+- **Cámara y webcam (incorporación nueva):** cámaras de Windows, incluido el móvil como webcam; cámara y pantalla simultáneas.
 - Compartir audio del escritorio.
 - Controles de privacidad.
 - Mic Sidetone.
@@ -155,6 +156,114 @@ Sin funcionalidades nuevas y sin cambio de versión.
 - Privacidad y seguridad reforzadas · evolución hacia WalkieRust 2.0.
 
 *(Sujeto a cambios.)*
+
+---
+
+## BETA 0.11 — ESPECIFICACIÓN COMPLETA (Alejandro, 26/12/2026) · v0.11.0 · Multimedia & Diagnostics
+> Especificación recibida de Alejandro el 26/12/2026, transcrita íntegra y organizada por secciones sin perder ningún requisito. El desarrollo se organiza en 7 fases (§4, nada simultáneo) y **nada de esto se implementa mientras dure la Beta 0.10** (congelación vigente).
+
+**Próxima gran actualización: Multimedia & Diagnostics** — ampliación de las capacidades de comunicación, monitorización y diagnóstico de WalkieRust. Bloques: **Screen Sharing** (pantalla, ventanas, regiones y cámara) · **Camera & Video** (webcam y cámaras integradas o conectadas) · **Mic Sidetone** (monitorización local de micrófono) · **Debug Mode** (diagnóstico técnico y rendimiento).
+
+### 1. SCREEN SHARING · Compartir pantalla, cámara y vídeo
+**Funcionalidad principal de Beta 0.11 — el bloque más grande de toda la actualización.** Objetivo: que WalkieRust tenga un sistema completo de transmisión multimedia P2P — compartir pantallas, ventanas, regiones, webcams y audio del escritorio, con buena calidad y latencia reducida. No debe parecer un añadido improvisado: **debe integrarse visualmente en CABINA y funcionar como parte natural de la llamada.**
+
+**1.1 Fuentes de captura de pantalla** — el usuario debe poder elegir exactamente qué quiere compartir:
+- **Pantalla completa:** uno de los monitores disponibles (identificar cada monitor y mostrar su resolución).
+- **Ventana específica:** una aplicación o ventana concreta; aunque cambies de aplicación, solo se transmite la ventana seleccionada.
+- **Región personalizada:** un rectángulo de la pantalla transmitido exclusivamente.
+- **Excluir WalkieRust de la captura:** opción para evitar mostrar accidentalmente los controles de la propia llamada.
+
+**1.2 Cámara y webcam (incluida en Beta 0.11 — incorporación nueva):** permitir utilizar las cámaras disponibles en Windows para transmitir vídeo durante una llamada.
+- Dispositivos compatibles: 1) webcam USB externa; 2) cámara integrada de portátil; 3) cámara integrada o conectada al ordenador; 4) cámaras de móviles que Windows exponga como dispositivos de cámara; 5) otros dispositivos compatibles que Windows permita mediante sus interfaces de captura. En particular: la cámara del móvil como webcam cuando esté conectada mediante las funciones compatibles de Windows, **sin limitar WalkieRust a un modelo concreto de teléfono**.
+- La aplicación debe enumerar los dispositivos de cámara disponibles y permitir seleccionar cuál utilizar.
+- **Funciones de cámara:** seleccionar cámara · vista previa local antes de transmitir · activar/desactivar rápidamente · cambiar de cámara durante una llamada · detectar desconexiones · recuperar el dispositivo cuando vuelva a estar disponible · activar/desactivar la cámara sin abandonar la llamada · elegir resolución · elegir FPS · configurar calidad y bitrate · activar/desactivar la vista previa propia · recordar el último dispositivo seleccionado · mostrar claramente cuándo la cámara está activa · indicador visible de transmisión.
+- **Resoluciones y FPS:** 480p bajo consumo · 720p equilibrada · 1080p alta calidad · 1440p muy alta (si está disponible) · 2160p/4K máxima (si está disponible). FPS: 15 / 30 / 60. **No se ofrecen combinaciones que el dispositivo no soporte como si estuvieran garantizadas: WalkieRust tiene que consultar los formatos reales de cada cámara.**
+- **Experiencia de cámara durante la llamada:** **(A) cámara independiente** — transmitir únicamente tu webcam, sin compartir pantalla; **(B) cámara + pantalla simultáneamente** — compartir el escritorio y mantener la webcam activa (el receptor debería ver ambas fuentes: la pantalla como contenido principal y la cámara en una pequeña ventana superpuesta). Cambios de disposición: pantalla principal + cámara pequeña · pantalla y cámara lado a lado · cámara ampliada · ocultar temporalmente la cámara del emisor desde el receptor sin detener la transmisión. La visualización debe adaptarse al tamaño de la ventana.
+- **Privacidad de cámara:** no activar nunca la cámara al entrar en una llamada automáticamente · solicitar autorización antes de iniciar la transmisión · indicador inequívoco cuando se transmite · permitir apagar la cámara inmediatamente · no capturar si WalkieRust está minimizado, salvo que el usuario haya iniciado expresamente la transmisión y esa sea la conducta configurada · no almacenar fotografías ni grabaciones. **La cámara y la pantalla deben tener ciclos de vida independientes.**
+
+**1.3 Resolución, FPS y calidad de pantalla:** 480p conexiones limitadas y bajo consumo · 720p equilibrada · 1080p alta calidad · 1440p muy alta · 2160p/4K máxima calidad disponible. FPS: 15 / 30 / 60. Además: bitrate configurable · calidad automática · calidad manual · indicador de resolución real transmitida · FPS reales alcanzados · bitrate efectivo · aviso cuando no se pueda mantener la calidad seleccionada. **No una lista de opciones decorativa:** las combinaciones están condicionadas por las posibilidades reales del dispositivo, el encoder y la conexión. **4K a 60 FPS es un objetivo de compatibilidad cuando el hardware y la red lo permitan, no una garantía universal.**
+
+**1.4 Controles de transmisión** (accesibles desde la pantalla de llamada y desde una pequeña barra específica de compartición): 1) iniciar transmisión · 2) pausar transmisión · 3) reanudar transmisión · 4) detener transmisión · 5) cambiar fuente de captura · 6) cambiar resolución · 7) cambiar FPS · 8) activar/desactivar cursor · 9) activar/desactivar audio del escritorio · 10) consultar el estado de transmisión · 11) activar/desactivar webcam · 12) cambiar de cámara · 13) abrir la previsualización de cámara · 14) cambiar la distribución de pantalla y cámara.
+
+**1.5 Audio del escritorio (incluido en Beta 0.11) — parte importante, NO confundir con el micrófono:** captura independiente del audio que reproduce Windows.
+- Escenario de referencia: juegas a GTA · compartes pantalla · activas el audio del escritorio → tu amigo escucha el juego · tu amigo también escucha tu voz por el canal normal de WalkieRust · y si activas la webcam, también puede verte.
+- Configuración: activar/desactivar audio del escritorio · volumen del audio compartido · silenciar el audio compartido sin silenciar el micrófono · silenciar la voz sin detener la transmisión · recordar la última configuración utilizada.
+- Técnica: captura de audio de loopback de Windows mediante **WASAPI**, si la implementación actual lo permite.
+- **La voz conserva prioridad absoluta.** El audio del escritorio será un flujo independiente, con su propia gestión de buffers y sin bloquear la ruta crítica del micrófono. También hay que evitar que el audio remoto vuelva a capturarse accidentalmente y produzca ecos o duplicaciones.
+
+**1.6 Experiencia del receptor** — cuando alguien comparta pantalla o cámara, los demás deben poder: ver la transmisión dentro de WalkieRust · ampliarla a pantalla completa · ajustarla al tamaño de la ventana · verla a resolución original · salir de pantalla completa · consultar quién está compartiendo · consultar la calidad de recepción · silenciar exclusivamente el audio compartido · mostrar u ocultar individualmente la cámara de participantes · cambiar la disposición de los vídeos. En llamadas con varios participantes, la interfaz debe organizar las cámaras sin desbordamientos. **Distinción visual clara entre quien está compartiendo pantalla y quienes únicamente tienen la cámara encendida.**
+
+**1.7 Permisos y privacidad (no dejar para una actualización posterior):** mostrar siempre qué fuente se está compartiendo · previsualizar la captura antes de comenzar · permitir detener la transmisión inmediatamente · no transmitir nada antes de pulsar «Compartir» · permitir controlar quién puede iniciar una transmisión · permitir detener una transmisión cuando sea necesario · no activar nunca la captura de escritorio o cámara automáticamente al entrar en llamada. **Primera implementación:** transmisiones de pantalla limitadas a un emisor simultáneo por sala; cámaras independientes de los participantes según los recursos disponibles.
+
+**1.8 Arquitectura y rendimiento (condiciones estrictas):**
+- Estudiar `iroh-live` / Media over QUIC.
+- Evaluar `windows-capture` (Windows Graphics Capture).
+- Investigar las APIs de captura de cámaras disponibles en Windows.
+- Priorizar codificación por hardware cuando esté disponible; considerar **NVENC, Intel Quick Sync y AMD AMF** según dispositivo, con fallback compatible.
+- Separar completamente audio de voz, audio del escritorio y vídeo.
+- Permitir descartar frames de vídeo atrasados antes que acumular latencia.
+- **La voz debe tener siempre prioridad.**
+- No reservar recursos de captura ni codificación cuando no se comparte nada; no aumentar el consumo de RAM en reposo.
+- Liberar correctamente cámaras, encoders y buffers al detener una transmisión.
+- Gestionar varias fuentes de vídeo simultáneas sin que cada participante provoque un consumo desproporcionado. **El vídeo no puede bloquear, retrasar o perjudicar la comunicación de voz.**
+
+### 2. MIC SIDETONE · Escuchar tu propio micrófono
+Funcionalidad complementaria: poder escucharte a ti mismo directamente por los auriculares mientras hablas. En **Ajustes → Audio → Monitorización de micrófono:** activar Sidetone (ON/OFF) · volumen de monitorización independiente (p. ej. 35 %) · solo durante llamadas.
+- **Requisitos:** 1) interruptor ON/OFF · 2) volumen independiente · 3) funcionamiento en tiempo real · 4) disponible durante llamadas · 5) opción de probarlo antes de entrar · 6) recordar la configuración · 7) adaptarse a los cambios de auriculares · 8) **no transmitir tu voz dos veces** · 9) no afectar al nivel de volumen que reciben los demás · 10) coste adicional prácticamente nulo cuando está desactivado.
+- **Precaución técnica:** la monitorización debe tomar una copia local de la captura del micrófono y enviarla a la salida de audio **sin pasar por la red**. Si se usan altavoces puede producirse realimentación acústica → advertencia y comportamiento prudente cuando el sistema detecte esa configuración. Tampoco debe introducir esperas en el procesamiento de la voz que se transmite a los demás.
+
+### 3. WALKIERUST DEBUG MODE · El laboratorio técnico
+**Una de las funciones más importantes de la beta** — la funcionalidad que más hay que aprovechar para el desarrollo futuro. Base actual: instrumentación temporal en `diag.rs`, que registra métricas cuando se activa `WALKIERUST_DEBUG=1`. Propuesta: convertirla en **sistema de diagnóstico integrado** en WalkieRust. Objetivo: poder investigar problemas técnicos sin tener que modificar código cada vez. *(Nota: no es el «monitor de recursos en pantalla» descartado — este panel es bajo demanda, apagado por defecto y coste 0 apagado.)*
+- **3.1 Activación — Ajustes → Avanzado → Diagnóstico → Modo Debug:** activar modo Debug · desactivar modo Debug · abrir panel de diagnóstico · exportar informe · restablecer estadísticas de la sesión. Desactivado por defecto; cuando está desactivado no mantiene timers, consultas, buffers históricos ni procesos adicionales innecesarios.
+- **3.2 Panel general de rendimiento:** CPU (uso del proceso WalkieRust) · RAM Working Set (memoria física residente) · Private Bytes (memoria privada comprometida) · Threads (hilos activos) · Process Uptime (tiempo de ejecución) · UI Refresh (frecuencia real de refresco de interfaz, si se instrumenta) · Allocation (estadísticas de asignación, únicamente si pueden medirse sin instrumentación invasiva).
+- **3.3 Diagnóstico de red (por participante):** RTT (ida y vuelta) · jitter (variación temporal de paquetes) · packet loss · late packets · route (directo o repetidor) · TX (datos transmitidos por segundo) · RX (datos recibidos por segundo) · Connection State (estado real de conexión) · Reconnects (reconexiones de la sesión). Gráficas temporales de RTT y jitter para identificar picos.
+- **3.4 Diagnóstico de audio:** Input Level · Output Level · Input/Output Sample Rate · Input Overruns · Output Underruns · Dropped Frames · PLC (recuperaciones por pérdida) · FEC (recuperaciones por redundancia) · Jitter Buffer (tamaño y evolución) · Opus Encode/Decode (tiempo de codificación/decodificación) · AEC Cost (coste del cancelador de eco) · NS Cost (coste de reducción de ruido) · Leveler (actividad del igualador de volumen) · Sidetone (estado y coste de monitorización). Estadísticas individuales de cada participante.
+- **3.5 Diagnóstico de vídeo y cámara:** fuente de vídeo activa · dispositivo de captura · resolución configurada/efectiva · FPS configurados/reales · bitrate configurado/efectivo · frames capturados/descartados · tiempo de captura/codificación/decodificación/renderizado · encoder utilizado · estado de captura · estado de la cámara · estado del audio del escritorio · número de fuentes de vídeo activas · si el dispositivo utiliza codificación por hardware o software.
+- **3.6 Gráficas en directo:** no únicamente tablas de números — pequeñas gráficas de evolución (RTT de red, CPU, RAM privada…) y consulta del historial de los últimos minutos de una llamada. Buffer circular limitado en memoria que conserve únicamente las métricas recientes y se elimine al cerrar la sesión (no hace falta histórico infinito).
+- **3.7 Exportación de informes (botón EXPORTAR INFORME DEBUG):** genera un archivo `.txt` con versión de WalkieRust · sistema operativo · duración de llamada · estadísticas de memoria y CPU · métricas de red · métricas de audio · métricas de vídeo y cámara · eventos relevantes · errores encontrados. **No guardará conversaciones, grabaciones de audio ni claves privadas; tampoco expondrá secretos de invitación o información sensible de los participantes.**
+- **3.8 Call Quality Summary (integrado con Debug Mode; también mostrable como resumen al finalizar la llamada):** duración total · RTT medio · pérdida de paquetes · underruns · participante remoto · informe técnico disponible para exportar. **El RTT nunca debe presentarse como latencia boca-a-oído.** Opción en Ajustes para mostrarlo automáticamente al finalizar cada llamada. Informes locales: el usuario decide si conservarlos o exportarlos.
+
+### 4. Cómo organizar el desarrollo de Beta 0.11
+**No implementar todos los sistemas simultáneamente** — la actualización tiene complejidad suficiente para necesitar un orden de trabajo cuidadoso:
+
+| Fase | Contenido |
+|---|---|
+| **1 · Debug Mode Foundation** | Reutilizar `diag.rs`, conectar las métricas existentes, instrumentar las necesarias y crear la interfaz del panel de diagnóstico. Permite medir las siguientes fases desde el principio. |
+| **2 · Mic Sidetone** | Monitorización local de micrófono, su volumen independiente y su integración con los dispositivos de audio. |
+| **3 · Screen Capture & Camera Capture** | Captura de pantalla completa, ventanas, regiones y cámaras: enumeración y selección de dispositivos, previsualización y controles de privacidad. |
+| **4 · Video Transport** | Codificación, transporte P2P, decodificación, resolución, FPS, bitrate y reproducción en el receptor. Compatibilidad con pantalla y cámaras simultáneas. |
+| **5 · Desktop Audio Sharing** | Captura WASAPI loopback, transporte independiente, reproducción remota y controles de volumen. |
+| **6 · Integration & Stress Testing** | Llamada + vídeo + cámara + audio del escritorio + Debug Mode simultáneos. Revisión de consumo, latencia, memoria y estabilidad. |
+| **7 · Final Polish** | Integración completa en CABINA, ajustes, documentación, tests y compilación Windows. |
+
+### 5. Condiciones de aceptación de Beta 0.11
+**No dar la beta por terminada simplemente porque haya siete apartados implementados:**
+
+| Área | Condición para darla por terminada |
+|---|---|
+| Captura de pantalla | Pantalla, ventana y región funcionan correctamente |
+| Cámara | Webcams USB, cámaras integradas y dispositivos reconocidos por Windows funcionan |
+| Vista previa | Se ve exactamente la fuente seleccionada antes de transmitir |
+| Vídeo | Resoluciones y FPS seleccionables y verificados |
+| Cámara + pantalla | Ambas fuentes pueden transmitirse simultáneamente |
+| Calidad | Adaptación cuando hardware o red no soportan la configuración |
+| Audio escritorio | Se escucha sin duplicaciones ni interferencias con el micrófono |
+| Voz | No pierde prioridad cuando se comparte pantalla o cámara |
+| Sidetone | Monitorización local sin duplicar la transmisión remota |
+| Debug | Métricas fiables y diferenciadas por subsistema |
+| Summary | Resumen correcto al terminar la llamada |
+| Rendimiento | Medición comparativa con Debug desactivado y activado |
+| Seguridad | Sin captura ni transmisión accidental; archivos de diagnóstico saneados |
+| Estabilidad | Sin fugas, bloqueos ni errores importantes tras pruebas prolongadas |
+| Windows | Compilación y pruebas reales en Windows |
+
+**Pruebas que se exigen especialmente:** compartir 1080p mientras se habla · 4K mientras se habla en hardware compatible · webcam y pantalla simultáneamente · cambiar de webcam durante una llamada · desconectar la webcam y volver a conectarla · cámara integrada del portátil · móvil como cámara cuando Windows lo reconozca · compartir audio del escritorio y micrófono simultáneamente · cambiar de ventana compartida durante una llamada · cambiar de monitor · pausar y reanudar · desconectar Internet durante una transmisión · recuperar una conexión · cerrar WalkieRust con una transmisión activa · compartir pantalla y cámara en llamada grupal · activar Debug durante una llamada y medir cuánto coste añade · desactivar Debug y comprobar que desaparece el trabajo adicional.
+
+**Grupos:** empezar validando 2, 3 y 4 participantes y después ampliar las pruebas. **No dar por hecho que la calidad 4K es viable para todos los participantes de una malla P2P.**
+
+*(Especificación de Alejandro, 26/12/2026 — sujeta a cambios.)*
+
+---
 
 ## Dev (0.3.x): que compile, que suene bien y que no pierda datos
 No tocar el diseño estético de la interfaz.
