@@ -15,7 +15,8 @@ WalkieRust nace porque las apps de voz habituales consumen demasiada RAM y añad
 
 ## Descarga
 
-- **Windows:** descarga el `.exe` desde [GitHub Releases](../../releases) (no necesita cuenta ni instalación: doble clic y listo). Cada etiqueta `v*` publica su ejecutable con la versión en el nombre.
+- **Windows:** descarga el `.exe` desde [GitHub Releases](../../releases) (no necesita cuenta ni instalación: doble clic y listo).
+- **Las versiones se publican a mano** desde GitHub → pestaña **Actions** → flujo **release** → **Run workflow**: la versión se lee sola de `Cargo.toml`, eliges versión estable o pre-release, escribes las notas y el flujo crea la etiqueta `v…` y la Release con el `.exe` adjunto.
 - Al abrirlo por primera vez se genera tu **identidad** local; comparte tu **código de amigo** o un enlace `walkie://` para jugar.
 - Los enlaces `walkie://…` abren WalkieRust con un clic (el protocolo se registra solo al arrancar).
 

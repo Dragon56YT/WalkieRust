@@ -77,7 +77,14 @@ mod win {
         buf.push(0);
         let bytes = buf.len() * 2;
         (unsafe {
-            RegSetValueExW(hkey, name_ptr, 0, REG_SZ, buf.as_ptr() as *const u8, bytes as u32)
+            RegSetValueExW(
+                hkey,
+                name_ptr,
+                0,
+                REG_SZ,
+                buf.as_ptr() as *const u8,
+                bytes as u32,
+            )
         } == 0)
     }
 
@@ -106,10 +113,14 @@ mod win {
     /// Idempotente (se reescribe en cada arranque: si mueves el .exe, el
     /// enlace sigue funcionando). Cualquier fallo se ignora en silencio.
     pub fn register_protocol() {
-        let Ok(exe) = std::env::current_exe() else { return };
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
         let Some(exe_str) = exe.to_str() else { return };
         let cmd = format!("\"{exe_str}\" \"%1\"");
-        let Some(root) = open_or_create(HKEY_CURRENT_USER, "Software\\Classes\\walkie") else { return };
+        let Some(root) = open_or_create(HKEY_CURRENT_USER, "Software\\Classes\\walkie") else {
+            return;
+        };
         set_sz(root, None, "URL:Protocolo WalkieRust");
         set_sz(root, Some("URL Protocol"), "");
         if let Some(shell) = open_or_create(root, "shell\\open\\command") {
@@ -180,6 +191,9 @@ mod tests {
         );
         // Esquema en mayúsculas, comillas y barra final: se normaliza.
         let args = vec![r#""WALKIE://ABC123DEF/""#.to_string()];
-        assert_eq!(parse_walkie_url(&args).as_deref(), Some("walkie://ABC123DEF"));
+        assert_eq!(
+            parse_walkie_url(&args).as_deref(),
+            Some("walkie://ABC123DEF")
+        );
     }
 }

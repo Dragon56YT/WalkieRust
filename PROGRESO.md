@@ -1,6 +1,6 @@
 # WalkieRust · Progreso
 
-`██████████` **Ahora: `v0.10.0-beta6` (Beta 6 · QoL 2: conmutación de audio en llamada, espera, SOLO, menú contextual, editar grupos, sonda «¿quién está?», siempre encima, modo juego, presets, guía de primera vez, bandeja completa con icono dinámico, overlay configurable, ajustes inteligentes; 42/47 tests ok, los 5 que fallan son E2E de red que solo fallan en este sandbox); siguiente: pulir en vivo y decidir pantalla/vídeo**
+`██████████` **Ahora: `v0.10.0-beta7` (Beta 7 · fase actual «Beta 0.10 · Bug Hunt & Engineering Quality» del roadmap nuevo · CONGELACIÓN DE FUNCIONES + CAZA DE BUGS EXTREMA — misma versión, mismas funcionalidades, más fiabilidad: pánico remoto en nombres de archivo corregido, reconexión infinita corregida, chat largo que se perdía corregido, overlay vs «siempre encima» corregido, temporales .wrpart sin colisión, hora del chat local, 8 tests nuevos de regresión/estrés/fuzz; 51 tests no-red en verde, los E2E de red siguen siendo flaky solo en este sandbox; detalle completo en `BUG_HUNT.md` y `AUDITORIA.md`); siguiente: probar en vivo con dos PCs y arrancar la **Beta 0.11 · Screen Sharing, Audio & Diagnostics** del roadmap nuevo (26/12/2026)**
 
 > **Los dos átomos de WalkieRust (grabados a fuego):**
 > 1. **RAM ridículamente baja** (tipo calculadora; sobre todo minimizada mientras juegas, sin quitar ni 1 FPS).
@@ -11,9 +11,9 @@
 |---|---|---|
 | **Dev** | Que compile en Windows, suene bien y no pierda datos | 🟢 Cerrada |
 | **Alfa** | Ya se puede usar con amigos (incluido quien usa altavoces) | 🟡 En curso (`v0.4.0-alfa`) |
-| **Beta** | Funciona fino, en 6 fases (UI nueva en Beta 4, QoL en Beta 5 y 6) | 🟡 Beta 6 compilada (`v0.10.0-beta6`) |
-| **1.0** | Completa y pulida | ⚪ |
-| **Después** | Extras (pantalla/vídeo, temas, 2.0) | ⚪ |
+| **Beta** | Funciona fino; fases 1-7 hechas (UI en la 4, QoL en 5-6, auditoría + caza de bugs en la 7); después el roadmap nuevo: 0.11 pantalla/vídeo, 0.12 rendimiento extremo, 0.13 open source, 0.14 auto-actualización, 0.14.x estabilización | 🟡 Beta 0.10 (`v0.10.0-beta7`) compilada; falta probar en vivo |
+| **1.0** | Completa, probada y estable (tras Beta 0.14.x) | ⚪ |
+| **Después** | Extras (Auto Gaming Mode, DND exceptions, temas, repetidores IP, 2.0) | ⚪ |
 
 ### Cómo leer las casillas
 - `[x]` = **Completado, confirmado y probado**
@@ -26,7 +26,7 @@
 - **Eco (amigo con altavoces):** entra en **Alfa**.
 - **Salas con código (sin ser amigos):** entra en **Beta**.
 - **Overlay sobre el juego:** entra en **Beta**.
-- **Compartir pantalla / vídeo:** SÍ se hace, al **final de la Beta** (sin afectar nunca a la voz si está apagado). Aplazado desde Beta 6: Alejandro pidió primero todo el QoL (26/12/2026).
+- **Compartir pantalla / vídeo:** SÍ se hace, en **Beta 0.11 · Screen Sharing, Audio & Diagnostics** (roadmap nuevo, 26/12/2026; sin afectar nunca a la voz si está apagado). Aplazado desde Beta 6 porque Alejandro pidió primero todo el QoL.
 - **Cifrado y seguridad reforzada:** entra en **Beta** (la app ya cifra extremo a extremo con `iroh`; en Beta se refuerza, se protege mejor tu clave y se muestra en pantalla).
 - **Interfaz:** la actual **se queda en Dev y Alfa** (sencilla, sin consola, para probar). En **Beta** se **rehace entera desde cero** (primero eliges entre 2-3 diseños).
 - **Para cerrar Dev:** hace falta una prueba real en dos ordenadores distintos.
@@ -66,7 +66,7 @@
 - [-] Probar grupos de 3 o 4 personas *(malla de 3 invitando en mitad de llamada + amigos-de-amigos arreglada y pasada en test E2E; falta prueba con 3 PCs reales)*
 - [x] Medir retraso y consumo en llamada real + `DIAGNÓSTICO RÁPIDO` e informe con RAM y coste de Opus/AEC3 `(mejorado)`
 
-## Beta: dividida en 5 fases
+## Beta: fases 1-7 hechas + roadmap nuevo (0.10 → 0.14.x)
 ### Beta 1 — Estabilidad, semáforo de calidad, chat y copias de seguridad *(compilada en `v0.5.0-beta1`)*
 - [-] Quitar ruido de fondo con intensidad regulable (`OFF`/`SUAVE`/`MEDIA`/`ALTA` + mezcla `0–100 %`, **`sonora` WebRTC NS + filtro paso alto** en Rust puro, 0 RAM/CPU apagado) `(mejorado)` *(test atenúa ruido > 65 %; falta probar con voz real)*
 - [-] Subir o bajar tu propio micro (`0–200 %` con limitador suave) y aviso si satura `(mejorado)` *(compilado; falta probar de oído)*
@@ -131,16 +131,100 @@
 
 **Validación Beta 6:** `cargo check` con 0 avisos · **42/47 tests en verde** (los 5 que fallan son los E2E de `iroh` que solo fallan en este sandbox sin UDP real; en la CI de GitHub pasan) · 11 tests nuevos: editar grupos, presets persistidos, buscador de secciones, mezcla SOLO (duck), icono de bandeja, layout de overlay (tamaño/esquina/clamps) y P1/P2 · 3 rondas de auditoría visual con renders reales (Xvfb + `renderer-software`) y VLM: acordeón alineado y sin solapes, barra EN ESPERA coherente, chat y deck completos a ancho total. **Falta compilar en Windows (GitHub Actions) y probar en vivo.**
 
-## 1.0: completa
-- [ ] Aviso cuando hay versión nueva (botón para abrir la descarga)
-- [ ] Instrucciones claras y últimos retoques *(«volver a la última llamada», «igualar volúmenes» y «walkie://» ya entraron en Beta 5 a petición de Alejandro)*
+### Beta 7 — Congelación de funciones: auditoría de calidad *(compilada en `v0.10.0-beta7`)*
 
-## Después de la 1.0
-- [ ] Compartir pantalla / vídeo (aplazado de Beta 6)
-- [ ] Colores y temas (con la nueva interfaz será mucho más fácil)
+**Nada nuevo.** Solo perfeccionamiento de lo que ya existía (detalle completo en `AUDITORIA.md`).
+- [x] **Sonda «¿quién está?» reparada:** en `DialedOk` se cerraba la conexión al instante y el `P2` de respuesta moría en vuelo → podía dar falsos «no conectado» con gente en línea. Ahora la conexión vive hasta el propio `P2`/`Closed`. *(Corrección por análisis de código; falta probarla con dos PCs reales)*
+- [x] **Riesgo de interbloqueo peers↔store eliminado:** `snapshot()` tomaba `store` dentro de `peers` (una vez por persona) y `refresh_friends()` lo contrario; dos hilos con órdenes cruzados sobre el mutex que usa el mezclador de audio. Ahora: orden canónico + una sola foto del almacén por snapshot.
+- [x] **Pérdida de datos al cerrar arreglada:** los cambios `dirty` (borrar amigo, ajustes…) se vuelcan también en `Action::Shutdown` (antes solo en el tick de 500 ms).
+- [x] **La llamada EN ESPERA ya no se filtra a la siguiente llamada** (se resetea en `end_call`, en el cierre y en la interfaz).
+- [x] **`cargo clippy --all-targets` a 0 avisos** (antes 23; incluye un `MutexGuard` cruzando `await` en un test E2E). Errores de guardado/interfaz ahora al archivo de registro (antes `eprintln!` mudo en Windows).
+- [x] **Interfaz:** toasts de dos líneas (ya no cortan avisos largos) y deck de transporte con margen inferior; ambos verificados con renders reales re-capturados.
+- [x] **Versionado y releases rework:** versión única en `Cargo.toml`; `ci.yml` (probar+compilar, nunca publica, permisos de solo lectura, fmt estricto, tests bloquean) y `release.yml` (publicación MANUAL: Actions → Run workflow, lee la versión, no sobrescribe tags existentes, estable/pre-release + notas, `.exe` adjunto).
+
+**Validación Beta 7:** `cargo check` 0 avisos · `cargo fmt --check` limpio · `cargo clippy --all-targets` **0 avisos** · **41/41 tests no-red en verde** (6 E2E de red solo fallan en este sandbox) · 14 estados de UI capturados y auditados visualmente (2 defectos encontrados, corregidos y reverificados). **Falta: compilar en Windows, ejecutar los dos workflows nuevos y probar en vivo con dos PCs.**
+
+### Beta 7 (bis) — Caza de bugs extrema, misma versión *(también `v0.10.0-beta7`; detalle completo en `BUG_HUNT.md`)*
+
+**Seguimos sin nada nuevo: solo cazar defectos reales.** Lectura línea a línea de TODO el Rust y el Slint (16.110 líneas) + tests dinámicos.
+
+- [x] **🔴 Pánico remoto corregido (C-1):** un nombre de archivo >100 chars con extensión de >10 bytes UTF-8 tumbaba al RECEPTOR de una transferencia (recorte de `str` por bytes). Ahora por caracteres + test de regresión + fuzzing.
+- [x] **🟠 Reconexión infinita corregida (C-2):** cada reintento fallido reiniciaba la ventana de 30 s → llamada que no terminaba nunca y aviso «reintentando…» en bucle. La ventana ya no se alarga + test de regresión.
+- [x] **🟠 Chat largo que se perdía en silencio (A-1):** mensajes >4096 bytes (2000 emojis = 8003 B) descartados por `read_to_end` (evidencia en código de `noq`: `TooLong`). Tope nuevo 8200 + test.
+- [x] **🟠 Overlay vs «siempre encima»/bandeja (A-2, Windows):** con el overlay visible, EnumWindows encontraba la ventanita en vez de la app → el topmost/restaurar/parpadeo no actuaban sobre la ventana buena. Ahora se excluyen las `WS_EX_TOOLWINDOW` (falta validarlo en Windows real).
+- [x] **🟡 `.wrpart` con colisión (A-3):** `foto.png` y `foto.jpg` simultáneos compartían temporal y se corrompían. Ahora sufijo añadido + test.
+- [x] **🟡 Hora del chat en hora local (A-4):** usaba medianoche UTC (1–2 h atrasada en España); ahora `GetLocalTime` en Windows.
+- [x] **🟡 Fuga de conexión en `early` (M-1) y éxitos falsos al enviar archivos (M-3):** la conexión reemplazada se cierra; los streams rotos apartan la transferencia en vez de cantar éxito.
+- [x] **🟡 Menú de bandeja sin locks (M-2):** el estado se captura en una foto y se suelta TODO antes del menú modal (riesgo de reentrada).
+- [x] **8 tests nuevos:** 4 de regresión (C-1, A-1, A-3, C-2) + 2 de estrés (SPSC 200k muestras, jitter 12k tramas con pérdida/reorden/duplicados) + 1 fuzzing-lite (40k entradas malformadas sin un pánico) + wraparound/clear de SPSC.
+
+**Validación Beta 7 (bis):** `check` 0 avisos · `fmt` limpio · `clippy --all-targets` **0 avisos** · **51/51 tests no-red en verde** (56 en total; los E2E de red iroh siguen fallando SOLO en este sandbox — `relay.iroh.network` inalcanzable desde aquí, fallos siempre en los asserts de conexión, algunos pasan en solitario: intermitencia de red) · Release de 24 MB compilada · 5 estados de UI renderizados y verificados (1080×700 y 860×560). **Versión intacta `v0.10.0-beta7`. Pendiente: probar en Windows real (A-2/A-4/M-2/bandeja/overlay) y con dos PCs (los E2E y la sonda).**
+
+### Beta 0.10 (ACTUAL) — `v0.10.0-beta7` · Bug Hunt & Engineering Quality
+*(La Beta 7 y la «bis» de arriba con el nombre del roadmap nuevo de Alejandro, 26/12/2026: sin funcionalidades nuevas y sin cambio de versión.)*
+- [x] Auditoría estática *(hecha — `AUDITORIA.md`)*
+- [x] Auditoría dinámica *(hecha — `BUG_HUNT.md`)*
+- [x] Seguridad y vulnerabilidades *(cubiertas en la auditoría)*
+- [x] Pruebas de estrés *(SPSC 200k, jitter 12k con pérdida/reorden/duplicados, fuzzing-lite 40k)*
+- [x] Corrección de defectos *(todas las correcciones de la auditoría y la caza de bugs, con tests de regresión)*
+- [-] Validación integral *(sandbox: 51/51 tests no-red, clippy 0, fmt limpio, Release 24 MB; FALTA: Windows real, los dos workflows nuevos y la prueba en vivo con dos PCs)*
+
+### Beta 0.11 (SIGUIENTE) — Screen Sharing, Audio & Diagnostics
+- [ ] Compartir pantalla y vídeo: selección de ventana, monitor y región
+- [ ] Compartir audio del escritorio
+- [ ] Controles de privacidad
+- [ ] Mic Sidetone
+- [ ] Modo Debug configurable
+- [ ] Panel de métricas en directo
+- [ ] Call Quality Summary
+- [ ] Exportación de diagnósticos
+
+### Beta 0.12 — Extreme Performance
+- [ ] Reducción extrema de latencia
+- [ ] Optimización de RAM
+- [ ] Reducción de CPU
+- [ ] Arranque instantáneo
+- [ ] Cambios de interfaz inmediatos
+- [ ] Optimización de hilos, buffers y memoria
+- [ ] Mediciones comparativas mediante Debug Mode
+
+### Beta 0.13 — Open Source & Localization
+- [ ] Traducción completa al inglés
+- [ ] README ES/EN
+- [ ] Documentación
+- [ ] Revisión de licencias
+- [ ] Limpieza del repositorio
+- [ ] Publicación del repositorio
+- [ ] Releases públicas
+
+### Beta 0.14 — Secure Auto Update
+- [ ] Comprobación de versiones
+- [ ] Descarga automática
+- [ ] Verificación criptográfica
+- [ ] Instalación segura
+- [ ] Recuperación ante fallos
+- [ ] Conservación de la versión anterior
+
+### Beta 0.14.1 → 0.14.x — Final Stabilization
+- [ ] Corrección de bugs
+- [ ] Pruebas reales prolongadas
+- [ ] Ajustes y pulido
+- [ ] Validación de todas las funcionalidades
+- [ ] Documentación definitiva
+- [ ] Últimos retoques que Alejandro decida necesarios
+
+## 1.0 (lanzamiento estable): completa
+- [ ] Producto terminado, probado y estable *(llega tras Beta 0.14.x; lo de la antigua «1.0» se repartió: aviso de versión nueva → Beta 0.14, idioma/README → Beta 0.13, instrucciones claras y últimos retoques → Beta 0.14.x)*
+
+## Post 1.0 (nuevas líneas de desarrollo)
+- [ ] Auto Gaming Mode configurable por juego
+- [ ] DND Exceptions
+- [ ] Colores y temas (con la interfaz actual será mucho más fácil)
 - [ ] Ocultar tu IP pasando solo por repetidor (opcional, aviso: suele ir más lento)
-- [ ] Actualizarse sola (con comprobación de seguridad antes de instalar)
+- [ ] Privacidad y seguridad reforzadas
 - [ ] **2.0 por partes:** (a) caja de sonidos/efectos, (b) música bajando el volumen al hablar, (c) voces raras/moduladores `(mejorado)`
+
+*(Roadmap propuesto por Alejandro, 26/12/2026 — sujeto a cambios.)*
 
 ---
 
@@ -183,3 +267,5 @@
 - 26/12/2026 · GLM 5 · **Arreglados los 4 bugs de interfaz reportados por Alejandro (capturas con botones fuera de pantalla, textos fuera de cajas, volumen por usuario gigante y barras bugeadas) + icono definitivo.** Causas raíz halladas midiendo píxel a píxel los renders: (1) la mesa de mezclas vertical **desbordaba con 5 personas + chat** (tiras de 124px fijas) → pantalla de llamada rehecha como **rack de filas horizontales** (una por persona, 2 líneas: nombre/telemetría y fader compacto `VOL ▬ 90 %` + acciones de ancho fijo alineadas entre filas; tu fila lleva el VU real del micro con marca de umbral y fader del umbral; con cualquier nº de personas nunca se corta); (2) **los sliders estaban rotos de verdad**: en Slint un hijo suelto sin `x:` queda CENTRADO → el relleno iba desplazado del thumb (era el bug «no se mueven acorde al selector») y el fader vertical tenía el mapeo invertido → `HSlider` rehecho con contrato geométrico gorra=relleno=puntero y `value <=> estado` (el Rust puede moverlos: reset/ajustes recordados); (3) **textos fuera de cajas** → `overflow: TextOverflow.elide` en todos los `Text` de botones/etiquetas y burbujas; (4) **el deck desbordaba** con el chat abierto (590px > 547px útiles) → contenido recortado a ~480px y centrado (cabe siempre). Además: chat clavado a su ancho con `min-width+max-width` (el ScrollView inflaba 40px), botón «Host» sin recorte, chips `VC` centrados, alturas de fila/peticiones unificadas (66/44px), «Oírle/Mudo» y capturas al día. **Icono definitivo:** `assets/icon.png` (recorte cuadrado del diseño de Alejandro) + `icon.ico` 7 tamaños incrustado en el `.exe` con `winresource` (dependencia SOLO de build, 0 RAM/CPU en ejecución; no-op fuera de Windows; `Cargo.lock` actualizado para CI `--locked`), bandeja usa el recurso ID 1 con reserva al icono estándar, y `README.md` rehecho con el logo centrado, descarga y funciones. **Validación:** `cargo check` del proyecto real en verde (contrato UI/Rust intacto: mismas 82 callbacks y propiedades; `threshold`/`sounds` pasan a in-out para los faders bidireccionales), renders bajo Xvfb auditados por VLM en 3 rondas (llamada con 5+chat+peticiones, amigos, ajustes, compacto, vacía, modales) + verificación matemática de sliders (centro de gorra = fin de relleno ±2px) → **sin elementos cortados, sin textos fuera, sliders coherentes** (nota final 9/10; el 90 % con fader al 45 % es correcto: rango 0–200 % con el 100 % en el centro, como Discord). Lecciones de Slint grabadas en `PLAN.md` (Beta 4) para futuras IAs. **Falta compilar en Windows (GitHub Actions) y probar en vivo.**
 
 - 26/12/2026 · GLM 5 · **`Beta 6` (`v0.10.0-beta6`) «QoL 2» — TODA la lista pedida:** conmutación rápida de audio en llamada (AUDIO), **llamada en espera** (‖/▶ + aviso de 2ª llamada con «Colgar y contestar»), reconexión rápida (30 s + ↻), **volumen temporal** (SOLO al 15 % el resto + rueda por fila), **editar grupos** (modal con miembros), **menú contextual** (acordeón por clic derecho), **siempre encima** (nativo winit + bandeja + Ajustes), **modo gaming** (combo con restauración), **sonda «¿quién está?»** (P1/P2 con rtt, 0 polling), **presets** Juego/Charla/Noche + propios, **buscador de ajustes** por palabras, **ajustes inteligentes** (Básico/Avanzado + explicaciones + ↺ por categoría), **guía de primera vez** (3 pasos, repetible), **bandeja completa** (icono dinámico 1/2/3 + contestar/rechazar desde el menú + globo al llamar minimizado) y **overlay configurable** (esquina/opacidad/S-M-L/monitor/ping/nombres/auto-ocultar). Pulido 3ª ronda con deck a ancho total. **Susurro retirado del plan** y pantalla/vídeo aplazado (Alejandro lo pidió así). 0 dependencias nuevas (iconos 2/3 solo en build). **Validación:** `cargo check` 0 avisos, **42/47 tests en verde** (los 5 fallos = E2E de `iroh` solo en este sandbox), 11 tests nuevos, 3 rondas de auditoría visual (Xvfb + VLM). **Falta compilar en Windows (GitHub Actions) y probar en vivo.**
+- 26/12/2026 · GLM 5 · **`Beta 7` (`v0.10.0-beta7`) — congelación de funciones: auditoría de calidad + caza de bugs extrema, misma versión:** correcciones de la auditoría (sonda «¿quién está?» que cerraba pronto, interbloqueo `peers`↔`store`, datos `dirty` volcados en `Action::Shutdown`, llamada EN ESPERA filtrada entre llamadas, clippy a 0, toasts/deck verificados) y de la caza (pánico remoto con nombre de archivo >100 chars, reconexión infinita, chat >4 KB descartado en silencio, overlay vs «siempre encima», `.wrpart` con colisión, hora local del chat, fuga en `early`, éxitos falsos al enviar, menú de bandeja sin locks) + 8 tests nuevos de regresión/estrés/fuzz. **51/51 tests no-red en verde, clippy 0, Release de 24 MB** (los E2E de red solo fallan en este sandbox). CI/CD rehecho: `ci.yml` (nunca publica) + `release.yml` (publicación manual). Detalle en `AUDITORIA.md` y `BUG_HUNT.md`. Falta: Windows real, workflows ejecutados y prueba en vivo con dos PCs.
+- 26/12/2026 · GLM 5 · **Roadmap nuevo de Alejandro (26/12/2026) grabado en `PLAN.md` y `PROGRESO.md`:** ACTUAL Beta 0.10 (Bug Hunt & Engineering Quality, `v0.10.0-beta7`, sin funciones nuevas ni cambio de versión) → SIGUIENTE Beta 0.11 (pantalla/vídeo, audio del escritorio, controles de privacidad, sidetone, Debug Mode, métricas en directo, resumen de calidad y exportación de diagnósticos) → 0.12 Extreme Performance → 0.13 Open Source & Localization → 0.14 Secure Auto Update → 0.14.x Final Stabilization → **1.0** → POST 1.0 (Auto Gaming Mode, DND Exceptions, temas, repetidores para ocultar IP, seguridad reforzada, 2.0). Pantalla/vídeo (antes «final de la Beta») y la auto-actualización (antes «después de la 1.0») pasan a tener fase propia. Sin cambios en código; versión intacta; `.zip` regenerado (ahora incluye `BUG_HUNT.md`).

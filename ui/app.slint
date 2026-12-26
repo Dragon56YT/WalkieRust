@@ -1663,9 +1663,11 @@ export component MainWindow inherits Window {
                         }
                     }
                     }
-                    // barra de transporte (deck): cabe siempre, centrada
+                    // barra de transporte (deck): cabe siempre, centrada y con
+                    // aire inferior (auditoría beta7: antes iba pegada al borde de la ventana)
                         HorizontalLayout {
                             alignment: center;
+                            padding-bottom: 12px;
                             Rectangle {
                                 height: 54px; border-radius: 14px;
                                 background: Theme.panel;
@@ -1964,10 +1966,11 @@ export component MainWindow inherits Window {
     }
 
     // ---- toasts apilados en la zona baja del raíl (nunca sobre controles) ----
+    // (auditoría beta7: dos líneas con wrap para no cortar avisos largos)
     for n[i] in root.notes: Rectangle {
         x: 8px;
-        y: parent.height - 160px - ((root.notes.length - 1 - i) * 40px);
-        width: 220px; height: 34px; border-radius: 10px;
+        y: parent.height - 168px - ((root.notes.length - 1 - i) * 48px);
+        width: 220px; height: 44px; border-radius: 10px;
         background: n.strong ? Theme.accent-soft : Theme.panel-3;
         border-width: 1px;
         border-color: n.strong ? #FFB03A88 : Theme.line-2;
@@ -1978,7 +1981,7 @@ export component MainWindow inherits Window {
             Text {
                 text: n.text; color: n.strong ? Theme.accent : Theme.text;
                 font-size: 11px; font-weight: 600; vertical-alignment: center;
-                overflow: TextOverflow.elide; horizontal-stretch: 1;
+                wrap: word-wrap; overflow: TextOverflow.elide; horizontal-stretch: 1;
             }
             Text { text: "×"; color: Theme.muted; font-size: 12px; font-weight: 700; vertical-alignment: center; }
         }

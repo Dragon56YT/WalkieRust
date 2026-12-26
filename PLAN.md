@@ -1,7 +1,16 @@
-# WalkieRust (v0.9.0-beta5): guía técnica para cualquier IA
+# WalkieRust (v0.10.0-beta7): guía técnica para cualquier IA
 
 > Este archivo está escrito para las IAs que desarrollan el proyecto.
 > El seguimiento legible para Alejandro está en `PROGRESO.md` (mantener ambos sincronizados).
+
+> **FASE ACTUAL (Beta 0.10 · `v0.10.0-beta7`): CONGELACIÓN DE FUNCIONES — Bug Hunt & Engineering Quality.** Alejandro cerró la fase de añadir cosas:
+> solo se revisa, corrige, estabiliza y pule lo YA implementado. No entra nada de las listas
+> futuras sin orden expresa suya. El informe de la pasada de calidad está en `AUDITORIA.md`
+> y el de la caza de bugs en `BUG_HUNT.md`. El futuro quedó fijado en el **ROADMAP OFICIAL
+> de Alejandro (26/12/2026)**, primera sección de la hoja de ruta de abajo: Beta 0.11 pantalla/vídeo
+> y diagnóstico, 0.12 rendimiento extremo, 0.13 open source, 0.14 auto-actualización,
+> 0.14.x estabilización final → **1.0** → post 1.0. Sin funcionalidades nuevas ni cambio de
+> versión mientras dure la Beta 0.10.
 
 ## PRIORIDAD ABSOLUTA (GRABADA A FUEGO — los dos átomos de WalkieRust)
 Esta app nace porque **Discord consume una barbaridad de RAM y tiene demasiada latencia**. Toda decisión técnica se juzga primero por estos dos átomos:
@@ -19,7 +28,7 @@ Ninguna función se acepta si empeora cualquiera de los dos sin que Alejandro lo
 - **Cancelación de eco (AEC):** va en **Alfa** (un amigo usa altavoces).
 - **Salas con código (sin ser amigos):** va en **Beta**.
 - **Overlay sobre el juego:** va en **Beta**.
-- **Compartir pantalla / vídeo:** SÍ se incluye, al **final de la Beta** (de las últimas funciones de Beta, con 0 coste de CPU/RAM/latencia cuando no está activo).
+- **Compartir pantalla / vídeo:** SÍ se incluye — **Beta 0.11 del roadmap nuevo (26/12/2026)** «Screen Sharing, Audio & Diagnostics», con 0 coste de CPU/RAM/latencia cuando no está activo. (Antes figuraba «al final de la Beta»; dejó de ser lo último de la etapa al fijarse el roadmap.)
 - **Encriptación y seguridad reforzada:** va en **Beta** (`iroh` ya cifra QUIC/TLS 1.3 de extremo a extremo; en Beta se audita, se añade verificación de huella/identidad, protección reforzada de `identidad.key` y se muestra el estado E2E en la interfaz).
 - **Interfaz actual:** se **mantiene tal cual en Dev y Alfa** (simple, sin terminal, suficiente para ir probando). En **Beta** se hace un **remake completo desde cero** (presentar primero 2-3 propuestas visuales a Alejandro para que elija).
 - **Cierre de Dev:** es obligatoria una **prueba real con un amigo en otra casa**.
@@ -94,6 +103,58 @@ Ninguna función se acepta si empeora cualquiera de los dos sin que Alejandro lo
 Etapas: **Dev** (no se puede usar) > **Alfa** (se usa, incompleta) > **Beta** (funciona bien + interfaz final) > **1.0** (completa) > **Posteriores**.
 El orden dentro de cada etapa es el orden de trabajo.
 Marcas: `[NUEVO]` idea añadida; `[MEJORA]` idea existente rediseñada/afinada; `[MOVIDO]` cambiada de etapa respecto al plan previo.
+
+## ROADMAP OFICIAL (Alejandro, 26/12/2026 — planificación propuesta, sujeta a cambios)
+> Sustituye a la planificación hacia delante de este documento (las fases Dev/Alfa/Beta 1-7 de abajo ya están hechas y quedan como historial). La versión vive SOLO en `Cargo.toml` (ahora `v0.10.0-beta7`): durante Beta 0.10 no se sube la versión ni se añaden funciones.
+
+**ACTUAL · Beta 0.10 — `v0.10.0-beta7` · Bug Hunt & Engineering Quality** *(compilada y auditada; falta probarla en vivo)*
+- Auditoría estática *(hecha — `AUDITORIA.md`)*.
+- Auditoría dinámica *(hecha — `BUG_HUNT.md`)*.
+- Seguridad y vulnerabilidades *(cubiertas en `AUDITORIA.md`)*.
+- Pruebas de estrés *(hechas — SPSC 200k muestras, jitter 12k tramas con pérdida/reorden/duplicados, fuzzing-lite con 40k entradas malformadas)*.
+- Corrección de defectos *(hecha — todas las correcciones de la auditoría y la caza de bugs, con tests de regresión)*.
+- Validación integral *(hecha en sandbox: 51/51 tests no-red, clippy 0 avisos, fmt limpio, Release de 24 MB; PENDIENTE: Windows real y prueba con dos PCs)*.
+Sin funcionalidades nuevas y sin cambio de versión.
+
+**SIGUIENTE · Beta 0.11 — Screen Sharing, Audio & Diagnostics**
+- Compartir pantalla y vídeo: selección de ventana, monitor y región (candidatos ya anotados: `windows-capture` + `iroh-live` MoQ; 0 coste apagado).
+- Compartir audio del escritorio.
+- Controles de privacidad.
+- Mic Sidetone.
+- Modo Debug configurable (promover el `src/diag.rs` temporal a ajuste real).
+- Panel de métricas en directo.
+- Call Quality Summary.
+- Exportación de diagnósticos.
+
+**Beta 0.12 — Extreme Performance**
+- Reducción extrema de latencia · optimización de RAM · reducción de CPU.
+- Arranque instantáneo · cambios de interfaz inmediatos.
+- Optimización de hilos, buffers y memoria.
+- Mediciones comparativas mediante Debug Mode.
+
+**Beta 0.13 — Open Source & Localization**
+- Traducción completa al inglés · README ES/EN · documentación.
+- Revisión de licencias (Slint, iroh, Opus, `sonora`…) · limpieza del repositorio.
+- Publicación del repositorio · releases públicas.
+
+**Beta 0.14 — Secure Auto Update**
+- Comprobación de versiones · descarga automática.
+- Verificación criptográfica · instalación segura.
+- Recuperación ante fallos · conservación de la versión anterior.
+
+**Beta 0.14.1 → 0.14.x — Final Stabilization**
+- Corrección de bugs · pruebas reales prolongadas.
+- Ajustes y pulido · validación de todas las funcionalidades.
+- Documentación definitiva · últimos retoques que Alejandro decida necesarios.
+
+**LANZAMIENTO ESTABLE · WalkieRust 1.0** — producto terminado, probado y estable.
+
+**POST 1.0 — nuevas líneas de desarrollo**
+- Auto Gaming Mode configurable por juego · DND Exceptions.
+- Temas y colores personalizados · protección opcional de IP mediante repetidores.
+- Privacidad y seguridad reforzadas · evolución hacia WalkieRust 2.0.
+
+*(Sujeto a cambios.)*
 
 ## Dev (0.3.x): que compile, que suene bien y que no pierda datos
 No tocar el diseño estético de la interfaz.
@@ -205,35 +266,37 @@ Mantener la interfaz actual (solo añadir controles mínimos: eco, prueba en sol
 - **PTT:** modo **por pulsación** (una abre, otra cierra; ajuste nuevo) + **Safety Release** (si el micro quedó abierto por el atajo físico y la tecla ya no está pulsada >600 ms, se libera solo con aviso) — cubre el caso «el juego se comió el keyup».
 - **Recordar ventana:** tamaño y posición se guardan al cerrar/salir y se restauran al arrancar (con comprobación de que la posición sigue en pantalla, `GetSystemMetrics`), tamaño mínimo respetado según DPI.
 - **Icono del logo en la cabecera** junto a «WALKIERUST» (Image embebida, 22 px, discreto) + avisos de quien entra con su nombre («Rubén está en la llamada.»).
-- **CI:** `.github/workflows/build.yml` — en cada push compila el `.exe` (artefacto) y **en etiquetas `v*` publica GitHub Release con el `.exe` versionado** (tests E2E en CI con `--test-threads=2`, no bloquean el exe).
+- **CI/CD (desde beta7):** dos flujos separados. `.github/workflows/ci.yml` — en cada push/PR: `fmt --check` estricto, clippy informativo, **tests E2E con `--test-threads=2` que SÍ bloquean** y artefacto del `.exe`; nunca publica (permisos de solo lectura). `.github/workflows/release.yml` — **publicación MANUAL** (Actions → Run workflow): lee la versión de `Cargo.toml`, comprueba que la etiqueta `v*` no exista (nunca sobrescribe), pasa los tests, compila Release, crea la etiqueta y la GitHub Release (estable o pre-release, notas manuales) con el `.exe` versionado adjunto. La versión vive SOLO en `Cargo.toml`.
 
-### Beta 6 — QoL 2 *(v0.10.0-beta6, COMPILADA; pendiente: pantalla/vídeo)*
+### Beta 6 — QoL 2 *(v0.10.0-beta6, COMPILADA; pantalla/vídeo pasó a Beta 0.11 del roadmap nuevo)*
 - **QoL 2 (filtrado ChatGPT) — TODO metido a petición de Alejandro:** **conmutación rápida de micro/auriculares desde la llamada** (botón AUDIO, 4), **llamada en espera** (‖ Espera/SEGUIR + aviso de 2ª llamada con «Colgar y contestar», 8), **reconexión rápida** (ventana de 30 s automática + chips ↻ de últimas llamadas, 9), **volumen temporal** (SOLO por persona al 15 % el resto + rueda del ratón sobre la fila, 13), **editar grupos guardados** (modal con miembros, 24), **menú contextual de contacto** (clic derecho en amigo: llamar/copiar/renombrar/favorito/eliminar, 26), **siempre encima** (nativo winit + espejo, 5), **modo gaming** (combo encima+overlay+compacto+avisos fuera con restauración, 7), **sonda «¿quién está?»** (P1/P2 manual con rtt, 0 polling), **avisos de dispositivo desaparecido** (53/54, ya estaba y se verifica), **buscador de ajustes** por palabras clave (38), **presets** Juego/Charla/Noche + propios guardados (44).
 - **Adelantado desde la 1.0 a petición de Alejandro (26/12/2026):** **guía de primera vez** (nombre → micro+prueba → código, repetible desde Ajustes), **bandeja completa** (icono dinámico 1/2/3 según estado, menú con silenciar/ensordecer/siempre encima/overlay/colgar y **contestar/rechazar desde la notificación** con globo de Windows al llamar minimizado), **overlay configurable** (esquina ↖↗↙↘, opacidad, S/M/L, monitor, mostrar ping/nombres, auto-ocultar tras 10 s de silencio), **ajustes inteligentes** (Básico/Avanzado, explicaciones, restablecer por categoría ↺, subexplicaciones).
 - **Pulido de interfaz 3ª ronda:** deck de transporte a TODO el ancho (cabe siempre con chat y ventana mínima), fila propia alineada arriba en el acordeón, medidor/lámpara coherentes con EN ESPERA, PTT muestra su tecla (PTT · Ratón4), título de ventana «— EN LLAMADA», filas reconectando deshabilitadas.
-- **Pantalla/vídeo** queda APLAZADO a fase posterior (evaluar `iroh-live` MoQ y `windows-capture`): Alejandro pidió primero todo el QoL.
+- **Pantalla/vídeo** queda APLAZADO — ahora es **Beta 0.11 (SIGUIENTE)** del roadmap nuevo (evaluar `iroh-live` MoQ y `windows-capture`): Alejandro pidió primero todo el QoL.
 
 **Cierre de Beta:** dos semanas de uso real sin fallos graves; latencia < 40 ms añadidos; CPU < 2 % en llamada de 4 (~0 % en reposo); RAM < 80 MB.
 
-## 1.0: completa y pulida
-1. **Aviso de versión nueva `[MEJORA]`:** consulta ligera a GitHub Releases una vez al arrancar (timeout corto, sin molestar sin internet) o botón manual; botón abre la descarga.
-2. **Acabado y accesibilidad (filtrado ChatGPT):** color de acento, escala de UI / tamaño de fuente, alto contraste, idioma (ES/EN si se abre código), deshacer borrado de amigo/grupo (toast 5 s), Markdown básico (`*`, `_`, `` ` ``), responder/borrar mensaje propio y buscar en el chat de la sesión.
-3. **Auditoría DPI (47/64) — 100/125/150/200 % — y checklist formal de las garantías de UI (63: sin desbordes, 62: auto-layout de participantes, 66–75: coherencia de controles/focus/hover/disabled/espaciado/sin saltos).**
-4. **Pulido final:** README claro, revisión de licencia de Slint, checklist de pruebas en Windows limpio.
+## 1.0: completa y pulida *(llega tras Beta 0.14.x del roadmap nuevo; su contenido se reparte entre las fases nuevas)*
+1. **Aviso de versión nueva `[MEJORA]` → pasa a Beta 0.14 (comprobación de versiones + descarga):** consulta ligera a GitHub Releases una vez al arrancar (timeout corto, sin molestar sin internet) o botón manual; botón abre la descarga.
+2. **Acabado y accesibilidad (filtrado ChatGPT) → se reparte:** idioma (ES/EN) → **Beta 0.13**; color de acento, escala de UI / tamaño de fuente, alto contraste, deshacer borrado de amigo/grupo (toast 5 s), Markdown básico (`*`, `_`, `` ` ``), responder/borrar mensaje propio y buscar en el chat de la sesión → **Beta 0.14.x (ajustes y pulido)**.
+3. **Auditoría DPI (47/64) — 100/125/150/200 % — y checklist formal de las garantías de UI (63: sin desbordes, 62: auto-layout de participantes, 66–75: coherencia de controles/focus/hover/disabled/espaciado/sin saltos) → Beta 0.14.x.**
+4. **Pulido final:** README claro y revisión de licencia de Slint → **Beta 0.13 (Open Source & Localization)**; checklist de pruebas en Windows limpio → **Beta 0.14.x**.
 
 > Nota: «Volver a la última llamada», «igualar volúmenes» y el enlace `walkie://` estaban en 1.0 y se adelantaron a Beta 5; la **guía de primera vez, la bandeja completa, el overlay configurable y los ajustes inteligentes** estaban en 1.0 y se adelantaron a **Beta 6** (26/12/2026, Alejandro: «seguimos en beta»).
 
-## Posteriores (después de la 1.0)
-1. **Compartir pantalla/vídeo** (lo que quedó aplazado de Beta 6; evaluar `iroh-live`/`windows-capture`).
-2. **Temas claros/personalizados y transparencia de ventana principal.**
-3. **Audio ducking en Windows** (bajar otras apps al hablar alguien vía sesiones WASAPI) y **AGC2 muy suave opcional** (`sonora`).
-4. **Bloques de código, editar/fijar mensaje temporal y QR de sala (si se porta a móvil).**
-5. **Ocultar IP usando solo repetidor** (opcional; avisar de peor latencia y límites de repetidores públicos de `iroh`).
-6. **Actualización automática** (obligatorio verificar firma/SHA-256 antes de ejecutar nada).
-7. **2.0 (dividido para no bloquearse) `[MEJORA]`:**
+## Posteriores (después de la 1.0 — «POST 1.0» del roadmap nuevo)
+1. **Auto Gaming Mode configurable por juego** `[NUEVO 26/12/2026]` (el «modo gaming» actual es manual; aquí se automatiza por juego).
+2. **DND Exceptions** `[NUEVO 26/12/2026]` (excepciones al No molestar: quién o qué sala sí te avisa).
+3. **Temas claros/personalizados y transparencia de ventana principal.**
+4. **Audio ducking en Windows** (bajar otras apps al hablar alguien vía sesiones WASAPI) y **AGC2 muy suave opcional** (`sonora`).
+5. **Bloques de código, editar/fijar mensaje temporal y QR de sala (si se porta a móvil).**
+6. **Ocultar IP usando solo repetidor** (opcional; avisar de peor latencia y límites de repetidores públicos de `iroh`).
+7. **Privacidad y seguridad reforzadas** (línea del roadmap POST 1.0).
+8. **2.0 (dividido para no bloquearse) `[MEJORA]` — «Evolución hacia WalkieRust 2.0»:**
    - **2.0a:** caja de efectos cortos/sonidos dentro del mezclador.
    - **2.0b:** compartir música del sistema con atenuación (ducking) al hablar (evaluar WASAPI loopback, estéreo, bitrate y respeto a condiciones de la fuente).
    - **2.0c:** moduladores de voz (último por riesgo de latencia y calidad).
+- **Movidos a fases previas por el roadmap nuevo (26/12/2026):** compartir pantalla/vídeo y audio del escritorio → **Beta 0.11**; actualización automática segura → **Beta 0.14**.
 
 ## HOJA DE RUTA QoL — filtrado de las 75 ideas de ChatGPT (26/12/2026, Alejandro pidió repartirlas)
 > Números = lista de Alejandro. Reglas de corte: nada que añada polling continuo, RAM, hilos ni paquetes; todo apagado = 0 coste.
@@ -244,9 +307,9 @@ Mantener la interfaz actual (solo añadir controles mínimos: eco, prueba en sol
 
 **Beta 6 (v0.10.0-beta6, HECHO):** 4 conmutación rápida de micro/auriculares en llamada · 5 siempre encima · 7 modo gaming · 8 llamada en espera (hold + aviso de 2ª) · 9 reconexión rápida · 13 volumen temporal (SOLO + rueda) · 24 editar grupos · 26 menú contextual · 38 buscador de ajustes · 44 presets · 46 posición en pantalla verificada · 53/54 avisos de dispositivo desaparecido · presencia remota «¿quién está?» bajo demanda · 58/60 estados rematados. **Adelantados de la 1.0:** guía de primera vez · 27 icono de bandeja dinámico · 28 controles rápidos de bandeja · 29 aceptar/rechazar desde el aviso de Windows · 30–33 esquina/opacidad/tamaño/monitor del overlay · 34 qué muestra · 35 auto-ocultar · 40 ajustes avanzados · 41 explicaciones · 42 restablecer por categoría · 43 guía/consejos de primera vez. No entró: 39 panel rápido aparte (lo cubren presets + buscador).
 
-**1.0:** aviso de versión nueva · 47/64 auditoría DPI 100–200 % · 48 sin animaciones (opción) · 49 interfaz contextual · 14 diagnóstico de micrófono por persona · 16 acciones rápidas al pulsar participante · 51 deshacer · 52 recuperación de errores con botón de solución · 62 auto-layout de participantes · 63 garantía sin desbordes · 66/68/74/75 coherencia de tamaños/foco/sin saltos/estabilidad de resize · 71 transiciones ligeras · 36 indicador PTT del overlay (mejorar) · 37 tooltip de estado en bandeja.
+**Antigua 1.0, repartida por el roadmap nuevo (26/12/2026):** aviso de versión nueva → Beta 0.14 · idioma ES/EN → Beta 0.13 · 47/64 auditoría DPI 100–200 % · 48 sin animaciones (opción) · 49 interfaz contextual · 14 diagnóstico de micrófono por persona · 16 acciones rápidas al pulsar participante · 51 deshacer · 52 recuperación de errores con botón de solución · 62 auto-layout de participantes · 63 garantía sin desbordes · 66/68/74/75 coherencia de tamaños/foco/sin saltos/estabilidad de resize · 71 transiciones ligeras · 36 indicador PTT del overlay (mejorar) · 37 tooltip de estado en bandeja → **Beta 0.14.x (ajustes y pulido)**, salvo el 14 (diagnóstico por persona), que encaja en **Beta 0.11 (Diagnostics)**.
 
-**Después de la 1.0:** pantalla/vídeo · temas · ocultar IP (solo repetidor) · auto-actualización · 2.0 por partes (efectos, música con ducking, voces). *(El susurro a una persona se retiró: Alejandro, 26/12/2026: «no se va a meter al final».)*
+**POST 1.0 (roadmap nuevo):** Auto Gaming Mode configurable por juego · DND Exceptions · temas · ocultar IP (solo repetidor) · privacidad y seguridad reforzadas · 2.0 por partes (efectos, música con ducking, voces). *(Pantalla/vídeo pasó a Beta 0.11 y la auto-actualización a Beta 0.14. El susurro a una persona se retiró: Alejandro, 26/12/2026: «no se va a meter al final».)*
 
 **Descartadas (contrarias a los átomos o ya cubiertas):** presencia continua con sondeo periódico (viola 0 polling → sustituida por sonda manual) · subida agresiva automática de volumen (ya la cubre el igualador con puerta de voz) · puerta de ruido aparte (modo «por voz») · contraseña de sala (secreto + aprobación) · perfiles de audio complejos · monitor de recursos en pantalla.
 

@@ -51,7 +51,10 @@ impl Leveler {
     const SPEECH_GATE: f32 = 0.012;
 
     pub fn new() -> Self {
-        Self { speech_rms: 0.0, gain: 1.0 }
+        Self {
+            speech_rms: 0.0,
+            gain: 1.0,
+        }
     }
 
     /// Recibe el RMS crudo de la trama y devuelve la ganancia efectiva a aplicar
@@ -97,6 +100,19 @@ impl Default for Leveler {
     }
 }
 
+pub type Peers = Arc<Mutex<HashMap<EndpointId, Peer>>>;
+
+/// Persona que se ha desconectado y está en ventana de reconexión (30 s).
+pub type Recon = Arc<Mutex<HashMap<EndpointId, (Instant, Instant)>>>; // (próximo intento, fin)
+
+pub fn set_f32(a: &AtomicU32, v: f32) {
+    a.store(v.to_bits(), Ordering::Relaxed);
+}
+
+pub fn get_f32(a: &AtomicU32) -> f32 {
+    f32::from_bits(a.load(Ordering::Relaxed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +126,10 @@ mod tests {
             g = quiet.feed(0.03, true);
             assert!(g >= 1.0, "nunca resta al flojo");
         }
-        assert!(g > 1.5, "5 s de voz floja deben subir la corrección (g={g})");
+        assert!(
+            g > 1.5,
+            "5 s de voz floja deben subir la corrección (g={g})"
+        );
 
         let mut loud = Leveler::new();
         let mut g = 1.0;
@@ -144,19 +163,9 @@ mod tests {
         }
         // tras 3 s apagado, reactivar debe empezar neutro (estimación se rehace)
         let g = l.feed(0.03, true);
-        assert!((g - 1.0).abs() < 0.1, "debe estar de vuelta cerca de neutro (g={g})");
+        assert!(
+            (g - 1.0).abs() < 0.1,
+            "debe estar de vuelta cerca de neutro (g={g})"
+        );
     }
-}
-
-pub type Peers = Arc<Mutex<HashMap<EndpointId, Peer>>>;
-
-/// Persona que se ha desconectado y está en ventana de reconexión (30 s).
-pub type Recon = Arc<Mutex<HashMap<EndpointId, (Instant, Instant)>>>; // (próximo intento, fin)
-
-pub fn set_f32(a: &AtomicU32, v: f32) {
-    a.store(v.to_bits(), Ordering::Relaxed);
-}
-
-pub fn get_f32(a: &AtomicU32) -> f32 {
-    f32::from_bits(a.load(Ordering::Relaxed))
 }

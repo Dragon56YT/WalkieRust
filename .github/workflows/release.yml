@@ -1,0 +1,108 @@
+name: release
+
+# Publicación MANUAL de una versión de WalkieRust.
+# GitHub → Actions → release → Run workflow:
+#   1. Lee la versión directamente de Cargo.toml (fuente única de verdad).
+#   2. La compila en Windows (Release) tras pasar TODAS las pruebas.
+#   3. Crea la etiqueta vVERSIÓN y la GitHub Release con el .exe adjunto.
+#   4. Tú eliges si es estable o pre-release y escribes las notas.
+# Si la etiqueta o release de esa versión ya existen, el flujo se detiene
+# con un error claro: nunca sobrescribe una publicación anterior.
+on:
+  workflow_dispatch:
+    inputs:
+      tipo:
+        description: 'Tipo de publicación'
+        required: true
+        default: 'pre-release'
+        type: choice
+        options:
+          - stable
+          - pre-release
+      notas:
+        description: 'Notas de versión (se publican tal cual en la Release)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write # crear la etiqueta y la Release; nada más
+
+jobs:
+  publicar:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1) La versión vive SOLO en Cargo.toml: no se vuelve a escribir a mano.
+      - name: Leer versión de Cargo.toml
+        id: ver
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') {
+            $v = $Matches[1]
+          } else {
+            Write-Error "No encontré 'version' en Cargo.toml"
+            exit 1
+          }
+          Write-Output "ver=$v" >> $env:GITHUB_OUTPUT
+          Write-Output "Versión detectada: v$v"
+
+      # 2) Seguridad: no sobrescribir publicaciones anteriores.
+      - name: Comprobar que v${{ steps.ver.outputs.ver }} no existe
+        shell: pwsh
+        run: |
+          $tag = "v${{ steps.ver.outputs.ver }}"
+          $existe = git ls-remote --tags origin "refs/tags/$tag"
+          if ($existe) {
+            Write-Error "La etiqueta $tag YA existe. Sube la versión en Cargo.toml antes de volver a publicar."
+            exit 1
+          }
+          Write-Output "OK: $tag está libre."
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      # 3) Publicar exige pruebas en verde (E2E con red real, --test-threads=2 verificado).
+      - name: Ejecutar pruebas automáticas
+        run: cargo test --locked -- --test-threads=2
+
+      # 4) Compilar en modo Release.
+      - name: Compilar versión release
+        run: cargo build --release --locked
+
+      - name: Preparar ejecutable WalkieRust-v${{ steps.ver.outputs.ver }}.exe
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.ver }}"
+          $out = "dist/WalkieRust-v$ver.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/WalkieRust.exe $out
+          Write-Output "exe=$out" >> $env:GITHUB_ENV
+
+      # 5) La etiqueta vVERSIÓN se crea aquí: no hay que crearla a mano.
+      - name: Crear y subir etiqueta v${{ steps.ver.outputs.ver }}
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.ver }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "v$ver"
+          git push origin "v$ver"
+
+      # 6) GitHub Release con el .exe adjunto.
+      - name: Publicar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.ver }}
+          name: WalkieRust v${{ steps.ver.outputs.ver }}
+          prerelease: ${{ github.event.inputs.tipo == 'pre-release' }}
+          files: ${{ env.exe }}
+          body: |
+            WalkieRust v${{ steps.ver.outputs.ver }} — Windows.
+
+            Descarga el `.exe`, doble clic y a hablar. Sin instalación ni cuenta.
+
+            ${{ github.event.inputs.notas }}

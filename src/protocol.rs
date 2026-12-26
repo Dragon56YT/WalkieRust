@@ -31,8 +31,14 @@ pub enum Hello {
     Version,                 // V1: versión incompatible
     Bye,                     // Q1: colgar normal (no es caída)
     Name(String),            // N1 <nombre>: miniperfil visible
-    RoomJoin { secret_hex: String, name: String }, // W1 <hex> <nombre>
-    RoomAccept { host: EndpointId, members: Vec<EndpointId> }, // W2 <host> <lista>
+    RoomJoin {
+        secret_hex: String,
+        name: String,
+    }, // W1 <hex> <nombre>
+    RoomAccept {
+        host: EndpointId,
+        members: Vec<EndpointId>,
+    }, // W2 <host> <lista>
     RoomLocked,              // W3: sala cerrada/llena/límite de peticiones
     Kick,                    // K1: expulsado por el anfitrión
     HostTransfer(EndpointId), // H1 <nuevo_host>
@@ -46,7 +52,7 @@ pub enum Hello {
 const B32_ALPHA: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
 fn b32_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity((bytes.len() * 8 + 4) / 5);
+    let mut out = String::with_capacity(bytes.len() * 8 / 5 + 1);
     let mut acc: u32 = 0;
     let mut bits: u32 = 0;
     for &b in bytes {
@@ -123,7 +129,10 @@ pub fn parse_room_ticket(input: &str) -> Option<(EndpointId, [u8; 16])> {
     let body = t
         .strip_prefix("walkie://")
         .or_else(|| t.strip_prefix("WALKIE://"))?;
-    let body: String = body.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
+    let body: String = body
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .collect();
     let raw = b32_decode(&body, 48)?;
     let host_bytes: [u8; 32] = raw[..32].try_into().ok()?;
     let host = EndpointId::from_bytes(&host_bytes).ok()?;
@@ -242,7 +251,10 @@ pub fn decode_pong(p: &[u8]) -> Option<(u64, u32)> {
 pub fn parse_hello(b: &[u8]) -> Hello {
     let s = String::from_utf8_lossy(b);
     if let Some(list) = s.strip_prefix("I1 ") {
-        let ids = list.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        let ids = list
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect();
         Hello::Invite(ids)
     } else if let Some(name) = s.strip_prefix("N1 ") {
         let clean: String = name.trim().chars().take(32).collect();
@@ -261,7 +273,11 @@ pub fn parse_hello(b: &[u8]) -> Hello {
             let clean: String = name.chars().take(32).collect();
             Hello::RoomJoin {
                 secret_hex: hex.to_ascii_lowercase(),
-                name: if clean.is_empty() { "Invitado".into() } else { clean },
+                name: if clean.is_empty() {
+                    "Invitado".into()
+                } else {
+                    clean
+                },
             }
         } else {
             Hello::Unknown
@@ -271,7 +287,11 @@ pub fn parse_hello(b: &[u8]) -> Hello {
         if let Some(host) = parts.next().and_then(|h| h.parse::<EndpointId>().ok()) {
             let members = parts
                 .next()
-                .map(|list| list.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+                .map(|list| {
+                    list.split(',')
+                        .filter_map(|t| t.trim().parse().ok())
+                        .collect()
+                })
                 .unwrap_or_default();
             Hello::RoomAccept { host, members }
         } else {
@@ -284,10 +304,18 @@ pub fn parse_hello(b: &[u8]) -> Hello {
         }
     } else if let Some(name) = s.strip_prefix("F1 ") {
         let clean: String = name.trim().chars().take(32).collect();
-        Hello::FriendReq(if clean.is_empty() { "Amigo".into() } else { clean })
+        Hello::FriendReq(if clean.is_empty() {
+            "Amigo".into()
+        } else {
+            clean
+        })
     } else if let Some(name) = s.strip_prefix("F2 ") {
         let clean: String = name.trim().chars().take(32).collect();
-        Hello::FriendAck(if clean.is_empty() { "Amigo".into() } else { clean })
+        Hello::FriendAck(if clean.is_empty() {
+            "Amigo".into()
+        } else {
+            clean
+        })
     } else {
         match s.trim() {
             "J1" => Hello::Join,
@@ -387,20 +415,32 @@ mod tests {
         assert_eq!(parse_hello(b"B1"), Hello::Busy);
         assert_eq!(parse_hello(b"V1"), Hello::Version);
         assert_eq!(parse_hello(b"Q1"), Hello::Bye);
-        assert_eq!(parse_hello("N1 Alejandro".as_bytes()), Hello::Name("Alejandro".into()));
+        assert_eq!(
+            parse_hello("N1 Alejandro".as_bytes()),
+            Hello::Name("Alejandro".into())
+        );
         assert_eq!(parse_hello(b"N1   "), Hello::Unknown);
         assert_eq!(parse_hello(b"W3"), Hello::RoomLocked);
         assert_eq!(parse_hello(b"K1"), Hello::Kick);
-        assert_eq!(parse_hello(format!("H1 {id1}").as_bytes()), Hello::HostTransfer(id1));
+        assert_eq!(
+            parse_hello(format!("H1 {id1}").as_bytes()),
+            Hello::HostTransfer(id1)
+        );
         assert_eq!(
             parse_hello(format!("W2 {id1} {id1},{id2}").as_bytes()),
-            Hello::RoomAccept { host: id1, members: vec![id1, id2] }
+            Hello::RoomAccept {
+                host: id1,
+                members: vec![id1, id2]
+            }
         );
         let sec = [0xABu8; 16];
         let hex = secret_to_hex(&sec);
         assert_eq!(
             parse_hello(format!("W1 {hex} Pepe").as_bytes()),
-            Hello::RoomJoin { secret_hex: hex, name: "Pepe".into() }
+            Hello::RoomJoin {
+                secret_hex: hex,
+                name: "Pepe".into()
+            }
         );
         assert_eq!(parse_hello(b"F1 Maria"), Hello::FriendReq("Maria".into()));
         assert_eq!(parse_hello(b"F2 Lucas"), Hello::FriendAck("Lucas".into()));
@@ -421,7 +461,10 @@ mod tests {
         assert!(ct_eq_16(&got_sec, &secret));
         assert!(!ct_eq_16(&got_sec, &[0u8; 16]));
         // Case-insensitive + whitespace tolerant
-        assert_eq!(parse_room_ticket(&format!("  {}  ", ticket.to_lowercase())), Some((id, secret)));
+        assert_eq!(
+            parse_room_ticket(&format!("  {}  ", ticket.to_lowercase())),
+            Some((id, secret))
+        );
         assert!(parse_room_ticket("walkie://INVALIDO").is_none());
     }
 
@@ -446,5 +489,52 @@ mod tests {
         assert_eq!(s_ab, s_ba);
         assert_eq!(s_ab.len(), 4 + 2 + 4); // "XXXX·XXXX" (· son 2 bytes UTF-8)
         assert_ne!(s_ab, s_ac);
+    }
+
+    /// PRNG determinista (xorshift32) para el fuzzing-lite: reproducible y sin
+    /// dependencias nuevas. Solo entra basura; solo se comprueba que NINGÚN
+    /// parser entre en pánico ni cuelgue (longitudes y valores son libres).
+    fn prng(seed: &mut u32) -> u32 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        *seed
+    }
+
+    #[test]
+    fn fuzz_lite_parsers_nunca_entran_en_panico() {
+        let mut seed = 0x1234_5678u32;
+        // 1) tickets de sala y secretos hex malformados
+        for _ in 0..20_000 {
+            let n = (prng(&mut seed) % 80) as usize;
+            let junk: String = (0..n)
+                .map(|_| (prng(&mut seed) % 0x7Fu32) as u8 as char)
+                .collect();
+            let _ = parse_room_ticket(&format!("walkie://{junk}"));
+            let _ = parse_room_ticket(&junk);
+            let _ = hex_to_secret(&junk);
+            let _ = parse_hello(junk.as_bytes());
+            let _ = decode_chat(junk.as_bytes());
+            let _ = decode_audio(junk.as_bytes());
+            let _ = decode_audio_end(junk.as_bytes());
+            let _ = decode_ping(junk.as_bytes());
+            let _ = decode_pong(junk.as_bytes());
+        }
+        // 2) bytes absolutamente arbitrarios (incluye controles y UTF-8 roto)
+        for _ in 0..20_000 {
+            let n = (prng(&mut seed) % 64) as usize;
+            let junk: Vec<u8> = (0..n).map(|_| (prng(&mut seed) & 0xFF) as u8).collect();
+            let _ = parse_hello(&junk);
+            let _ = decode_chat(&junk);
+            let _ = decode_audio(&junk);
+            let _ = decode_audio_end(&junk);
+            let _ = decode_ping(&junk);
+            let _ = decode_pong(&junk);
+            // sanitize recibe texto UTF-8 roto vía lossy
+            let _ = crate::xfer::sanitize_filename(&String::from_utf8_lossy(&junk));
+        }
+        // 3) longitudes extremas de cabecera de chat (u16 mentiroso)
+        let big = vec![CHAT, 0xFF, 0xFF, b'x'];
+        assert!(decode_chat(&big).is_none());
     }
 }

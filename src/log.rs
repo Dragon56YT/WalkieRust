@@ -41,7 +41,10 @@ pub fn init() {
         write_line("PANIC", &format!("hilo={name} en {loc}: {msg}"));
         default_hook(info);
     }));
-    write_line("INFO", &format!("WalkieRust {} iniciado", env!("CARGO_PKG_VERSION")));
+    write_line(
+        "INFO",
+        &format!("WalkieRust {} iniciado", env!("CARGO_PKG_VERSION")),
+    );
 }
 
 pub fn info(msg: &str) {
@@ -108,6 +111,48 @@ pub fn ymd_hms(unix: u64) -> String {
     format!("{}_{h:02}{m:02}{s:02}", ymd(unix))
 }
 
+/// Hora local (h, m) para lo que ve el USUARIO (hora del chat). En Windows
+/// se lee el reloj local del sistema con `GetLocalTime`; fuera de Windows cae
+/// a UTC (suficiente para tests/CI, donde no hay usuario delante).
+/// Antes la hora del chat usaba `now_secs() % 86400`, que es medianoche UTC:
+/// en España salía 1–2 horas atrasada (bug-hunt beta7, A-4).
+pub fn local_hhmm() -> (u32, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        extern "system" {
+            fn GetLocalTime(st: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        (st.hour as u32, st.minute as u32)
+    }
+    #[cfg(not(windows))]
+    {
+        let s = now_secs() % 86400;
+        ((s / 3600) as u32, ((s % 3600) / 60) as u32)
+    }
+}
+
 /// Fecha y hora legible UTC `YYYY-MM-DD HH:MM:SS`.
 pub fn stamp_now() -> String {
     let unix = now_secs();
@@ -116,7 +161,12 @@ pub fn stamp_now() -> String {
     let m = (secs % 3600) / 60;
     let s = secs % 60;
     let d = ymd(unix);
-    format!("{}-{}-{} {h:02}:{m:02}:{s:02}", &d[0..4], &d[4..6], &d[6..8])
+    format!(
+        "{}-{}-{} {h:02}:{m:02}:{s:02}",
+        &d[0..4],
+        &d[4..6],
+        &d[6..8]
+    )
 }
 
 /// Fecha `YYYYMMDD` a partir de segundos unix, sin dependencias.

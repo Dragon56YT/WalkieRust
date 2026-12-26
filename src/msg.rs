@@ -8,10 +8,10 @@ pub enum Action {
     RemoveFriend(String),
     RenameFriend(String, String),
     SelectFriend(usize),
-    CreateGroup(String),       // nombre; miembros = amigos seleccionados
+    CreateGroup(String), // nombre; miembros = amigos seleccionados
     DeleteGroup(String),
-    CallSelection,             // llamar a los amigos seleccionados
-    CallFriend(String),        // llamar a un amigo concreto con 1 clic
+    CallSelection,      // llamar a los amigos seleccionados
+    CallFriend(String), // llamar a un amigo concreto con 1 clic
     CallGroup(String),
     Accept,
     Reject,
@@ -23,15 +23,15 @@ pub enum Action {
     ToggleMicMute,
     ToggleDeafen,
     SetMicMode(u8),
-    SetThreshold(f32), // 0..1
-    SetMyName(String), // miniperfil local
-    SetAec(bool),      // cancelación de eco (altavoces)
-    SetNsLevel(u8),    // supresión de ruido: 0 off, 1 suave, 2 media, 3 alta
-    SetNsMix(f32),     // mezcla wet/dry 0..1
-    SetMicGain(f32),   // ganancia de micro 0..2
-    SetMasterVol(f32), // volumen general de la llamada 0..2
-    SetDnd(bool),      // modo "No molestar"
-    SetPttTail(u16),   // cola al soltar PTT (0..400 ms)
+    SetThreshold(f32),    // 0..1
+    SetMyName(String),    // miniperfil local
+    SetAec(bool),         // cancelación de eco (altavoces)
+    SetNsLevel(u8),       // supresión de ruido: 0 off, 1 suave, 2 media, 3 alta
+    SetNsMix(f32),        // mezcla wet/dry 0..1
+    SetMicGain(f32),      // ganancia de micro 0..2
+    SetMasterVol(f32),    // volumen general de la llamada 0..2
+    SetDnd(bool),         // modo "No molestar"
+    SetPttTail(u16),      // cola al soltar PTT (0..400 ms)
     CaptureHotkey(usize), // 0 ptt, 1 silenciar, 2 ensordecer
     ClearHotkey(usize),
     SetDevices(Option<String>, Option<String>),
@@ -40,8 +40,8 @@ pub enum Action {
     SetTestLoss(u8), // 0, 5, 15 % pérdida simulada en prueba de micro
     QuickDiag,       // diagnóstico rápido (red, audio, RAM)
     SaveReport,
-    ExportBackup,    // copia de seguridad en Descargas (amigos + identidad)
-    ImportBackup,    // restaura la copia más reciente desde Descargas
+    ExportBackup, // copia de seguridad en Descargas (amigos + identidad)
+    ImportBackup, // restaura la copia más reciente desde Descargas
     // Beta 2: salas con código y añadir amigo desde llamada
     CreateRoom,
     RegenerateRoomCode,
@@ -76,43 +76,47 @@ pub enum Action {
     ResetSettings,
     PttDown,
     PttUp,
-    Shutdown,        // cierre limpio de la app: envía Q1 antes de salir
+    Shutdown, // cierre limpio de la app: envía Q1 antes de salir
     // Beta 5 QoL: últimas llamadas, igualar volúmenes, favoritos y PTT
-    Redial(usize),           // volver a llamar a la llamada reciente nº i
-    SetAutoLevel(bool),      // igualar volúmenes entre personas (suave)
-    SetPttToggle(bool),      // PTT por pulsación (una abre, otra cierra)
-    ToggleFriendFav(String), // marcar/desmarcar favorito por nombre
+    Redial(usize),                       // volver a llamar a la llamada reciente nº i
+    SetAutoLevel(bool),                  // igualar volúmenes entre personas (suave)
+    SetPttToggle(bool),                  // PTT por pulsación (una abre, otra cierra)
+    ToggleFriendFav(String),             // marcar/desmarcar favorito por nombre
     SaveWindowState(u32, u32, i32, i32), // recordar tamaño y posición de la ventana
     // Beta 6 QoL: llamada, grupos, presencia, ajustes y guía
-    ToggleHold,                          // llamada en espera (micro y oído pausados)
-    ToggleSolo(EndpointId),              // escuchar SOLO a esa persona (volumen temporal)
-    AnswerWaiting,                       // colgar la actual y contestar la entrante
-    RejectWaiting,                       // rechazar la entrante que llegó en llamada
-    SetAlwaysOnTop(bool),                // ventana siempre encima
-    SetGamingMode(bool),                 // modo juego (encima + overlay + compacto)
+    ToggleHold,                             // llamada en espera (micro y oído pausados)
+    ToggleSolo(EndpointId),                 // escuchar SOLO a esa persona (volumen temporal)
+    AnswerWaiting,                          // colgar la actual y contestar la entrante
+    RejectWaiting,                          // rechazar la entrante que llegó en llamada
+    SetAlwaysOnTop(bool),                   // ventana siempre encima
+    SetGamingMode(bool),                    // modo juego (encima + overlay + compacto)
     EditGroup(String, String, Vec<String>), // grupo: nombre viejo, nuevo, miembros
-    ProbePresence,                       // sonda «¿quién está?» a todos los amigos
-    ApplyPreset(String),                 // aplicar preset por nombre (built-in o propio)
-    SavePreset(String),                  // guardar ajustes actuales como preset con nombre
-    DeletePreset(String),                // borrar preset propio por nombre
-    ResetCategory(u8),                    // restablecer SOLO una categoría de ajustes
+    ProbePresence,                          // sonda «¿quién está?» a todos los amigos
+    ApplyPreset(String),                    // aplicar preset por nombre (built-in o propio)
+    SavePreset(String),                     // guardar ajustes actuales como preset con nombre
+    DeletePreset(String),                   // borrar preset propio por nombre
+    ResetCategory(u8),                      // restablecer SOLO una categoría de ajustes
     SetOverlayCfg(u8, u8, u8, u8, bool, bool, bool), // overlay: esquina, alpha, escala, monitor, ping, nombres, auto-ocultar
-    FinishWizard,                         // guía de primera vez: marcar vista
-    RestartWizard,                        // repetir la guía de primera vez
+    FinishWizard,                                    // guía de primera vez: marcar vista
+    RestartWizard,                                   // repetir la guía de primera vez
 }
 
 /// Eventos que la lógica/envío envían a la interfaz.
 pub enum UiEvent {
     MyCode(String),
     Status(String),
-    Note(String, bool), // texto, fuerte (naranja)
+    Note(String, bool),            // texto, fuerte (naranja)
     Incoming(bool, String, usize), // mostrar, quién llama, cuántos somos
     CallStarted,
     CallEnded,
-    Chat { from: String, text: String, mine: bool },
+    Chat {
+        from: String,
+        text: String,
+        mine: bool,
+    },
     ChatCleared,
-    Friends,  // recargar la lista de amigos
-    Groups,   // recargar la lista de grupos
+    Friends,        // recargar la lista de amigos
+    Groups,         // recargar la lista de grupos
     ClearAddInputs, // limpiar cajas de añadir amigo solo si fue bien
     FillAddCode(String),
     RoomInfo {
@@ -121,9 +125,9 @@ pub enum UiEvent {
         locked: bool,
         code: String,
     },
-    RoomReqs(Vec<(String, String)>),   // (id, nombre) pendientes de aprobar
+    RoomReqs(Vec<(String, String)>), // (id, nombre) pendientes de aprobar
     FriendReqs(Vec<(String, String)>), // (id, nombre) solicitudes de amigo
-    RoomAwaiting(bool, String),        // esperando aprobación del anfitrión
+    RoomAwaiting(bool, String),      // esperando aprobación del anfitrión
     Transfer {
         id: u64,
         name: String,

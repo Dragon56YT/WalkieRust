@@ -30,6 +30,10 @@ const RECON_RETRY: Duration = Duration::from_secs(2);
 const WAITING_TIMEOUT: Duration = Duration::from_secs(30); // aviso de 2ª llamada en curso
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5); // sonda «¿quién está?»
 
+/// Entrada pendiente de respuesta: conexión guardada (con su tag), plazo y propósito
+/// (0 invitar · 1 unirse/malla · 2 entrar a sala).
+type Pending = (Option<(Connection, u64)>, Instant, u8);
+
 pub struct Ctx {
     pub net: Net,
     pub net_rx: UnboundedReceiver<NetEvent>,
@@ -49,7 +53,7 @@ pub struct Ctx {
 enum Phase {
     Idle,    // nada
     Ringing, // me están llamando
-    Calling,  // he llamado, espero respuesta
+    Calling, // he llamado, espero respuesta
     Active,  // en llamada
 }
 
@@ -60,8 +64,8 @@ struct State {
     waiting_in: Option<(EndpointId, Connection, Vec<EndpointId>, u64, Instant)>,
     /// sondas «¿quién está?» en vuelo (Beta 6 QoL)
     probe_pending: HashMap<EndpointId, Instant>,
-    /// pendiente de respuesta: (conexión guardada, fin, 0 invitar / 1 unirse / 2 entrar a sala)
-    pending: HashMap<EndpointId, (Option<(Connection, u64)>, Instant, u8)>,
+    /// pendiente de respuesta: conexión guardada + plazo + propósito
+    pending: HashMap<EndpointId, Pending>,
     early: HashMap<EndpointId, (Connection, u64)>, // "J1" que llega antes de aceptar
     allowed: HashSet<EndpointId>,
     // Beta 2: salas con código y solicitudes de amigo
@@ -259,10 +263,14 @@ async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
     st.phase = Phase::Idle;
     ctx.ctl.in_call.store(false, Ordering::Relaxed);
     ctx.ctl.ringing.store(false, Ordering::Relaxed);
+    ctx.ctl.hold.store(false, Ordering::Relaxed);
     ctx.ctl.wake_ctl();
 
     if !conns.is_empty() {
-        crate::diag::event(&format!("shutdown: enviando Q1 a {} conexion(es)", conns.len()));
+        crate::diag::event(&format!(
+            "shutdown: enviando Q1 a {} conexion(es)",
+            conns.len()
+        ));
         let mut tasks = Vec::with_capacity(conns.len());
         for conn in conns {
             tasks.push(tokio::spawn(async move {
@@ -306,7 +314,9 @@ fn quick_diag(ctx: &Ctx) {
     };
     let (ws_mb, priv_mb) = log::process_mem_mb();
     let msg = if n_peers == 0 {
-        format!("Audio {in_rate}/{out_rate} Hz · RAM {ws_mb:.1}/{priv_mb:.1} MB · sin llamada activa")
+        format!(
+            "Audio {in_rate}/{out_rate} Hz · RAM {ws_mb:.1}/{priv_mb:.1} MB · sin llamada activa"
+        )
     } else {
         format!("Audio {in_rate}/{out_rate} Hz · RAM {ws_mb:.1}/{priv_mb:.1} MB · {summary}")
     };
@@ -315,7 +325,11 @@ fn quick_diag(ctx: &Ctx) {
 fn save_mic_preset(ctx: &Ctx, mutate: impl FnOnce(&mut Store)) {
     let mut s = ctx.store.lock().unwrap();
     mutate(&mut s);
-    let key = s.settings.input.clone().unwrap_or_else(|| "predeterminado".into());
+    let key = s
+        .settings
+        .input
+        .clone()
+        .unwrap_or_else(|| "predeterminado".into());
     let preset = crate::friends::MicPreset {
         threshold: s.settings.threshold,
         mic_gain: s.settings.mic_gain,
@@ -327,7 +341,13 @@ fn save_mic_preset(ctx: &Ctx, mutate: impl FnOnce(&mut Store)) {
 }
 
 fn my_name(ctx: &Ctx) -> String {
-    ctx.store.lock().unwrap().settings.my_name.trim().to_string()
+    ctx.store
+        .lock()
+        .unwrap()
+        .settings
+        .my_name
+        .trim()
+        .to_string()
 }
 
 fn name_for(ctx: &Ctx, id: &EndpointId) -> String {
@@ -343,6 +363,28 @@ fn member_list(ctx: &Ctx, st: &State) -> String {
 
 fn close_conn(conn: &Connection) {
     conn.close(0u32.into(), b"fin");
+}
+
+/// Abre o mantiene la ventana de reconexión de `id` SIN alargarla si ya
+/// estaba abierta. Devuelve `true` solo cuando la ventana es NUEVA.
+///
+/// Antes, cada reintento fallido (o su timeout) hacía `insert(id, (now,
+/// now+30))` y por tanto REINICIABA el plazo: con un par que no vuelve, la
+/// llamada se reconectaba para siempre, el aviso «reintentando 30 s…» se
+/// repetía sin parar y la llamada no terminaba nunca (bug-hunt beta7, C-2).
+fn recon_open_map(
+    map: &mut std::collections::HashMap<EndpointId, (Instant, Instant)>,
+    id: EndpointId,
+    now: Instant,
+) -> bool {
+    let end = map
+        .get(&id)
+        .map(|(_, e)| *e)
+        .filter(|e| *e > now)
+        .unwrap_or(now + RECON_WINDOW);
+    let is_new = !map.contains_key(&id);
+    map.insert(id, (now, end));
+    is_new
 }
 
 /// Envía una respuesta breve de control (`R1`, `B1`) y espera un instante a que
@@ -364,15 +406,18 @@ fn bye_and_close(conn: Connection) {
 }
 
 fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
+    // Una sola foto del almacén (nombre/volumen + presencia local): antes eran
+    // dos tomas de lock seguidas por cada par que entraba (auditoría beta7).
     let (name, vol, muted) = {
-        let s = ctx.store.lock().unwrap();
-        match s.friend(&id) {
+        let mut s = ctx.store.lock().unwrap();
+        let data = match s.friend(&id) {
             Some(f) => (f.name.clone(), f.volume, f.muted),
             None => (s.name_for(&id), 1.0, false),
-        }
+        };
+        // Presencia local (Beta 5): acabamos de saber de él con certeza.
+        s.touch_friend(&id);
+        data
     };
-    // Presencia local (Beta 5): acabamos de saber de él con certeza.
-    ctx.store.lock().unwrap().touch_friend(&id);
     let notify_name = name.clone();
     let mut peers = ctx.peers.lock().unwrap();
     if let Some(old) = peers.get(&id) {
@@ -484,6 +529,8 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
     ctx.ctl.in_call.store(false, Ordering::Relaxed);
     ctx.ctl.ringing.store(false, Ordering::Relaxed);
     ctx.ctl.deafened.store(false, Ordering::Relaxed);
+    // La espera no debe filtrarse a la SIGUIENTE llamada (auditoría beta7).
+    ctx.ctl.hold.store(false, Ordering::Relaxed);
     ctx.ctl.wake_ctl();
     ctx.snd.ring_off();
     ui(ctx, UiEvent::CallEnded);
@@ -499,7 +546,10 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
 fn call_ids(ctx: &Ctx, st: &mut State, ids: &[EndpointId]) {
     let ids: Vec<EndpointId> = ids.iter().copied().filter(|id| *id != ctx.net.me).collect();
     if ids.is_empty() {
-        notify(ctx, "Elige primero a un amigo (no puedes llamarte a ti mismo).");
+        notify(
+            ctx,
+            "Elige primero a un amigo (no puedes llamarte a ti mismo).",
+        );
         return;
     }
     let in_call = ctx.peers.lock().unwrap().len() + 1;
@@ -519,7 +569,13 @@ fn call_ids(ctx: &Ctx, st: &mut State, ids: &[EndpointId]) {
         ui(ctx, UiEvent::Status("Llamando…".into()));
     }
     let list = member_list(ctx, st);
-    let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+    let conns: Vec<Connection> = ctx
+        .peers
+        .lock()
+        .unwrap()
+        .values()
+        .map(|p| p.conn.clone())
+        .collect();
     for id in &ids {
         // Evitar volver a marcar si ya está dentro o esperando respuesta.
         if ctx.peers.lock().unwrap().contains_key(id) || st.pending.contains_key(id) {
@@ -534,7 +590,8 @@ fn call_ids(ctx: &Ctx, st: &mut State, ids: &[EndpointId]) {
             }
         }
         net::Net::dial(&ctx.net, *id, format!("I1 {list}"), my_name(ctx));
-        st.pending.insert(*id, (None, Instant::now() + DIAL_TIMEOUT, 0));
+        st.pending
+            .insert(*id, (None, Instant::now() + DIAL_TIMEOUT, 0));
     }
 }
 
@@ -552,7 +609,11 @@ fn accept(ctx: &Ctx, st: &mut State) {
     // Sin este `J1`, el llamante se quedaba en `Phase::Calling` tirando todo el audio
     // y cortando la llamada por timeout a los 45 s.
     net::Net::uni_write(&conn, b"J1".to_vec());
-    st.allowed = members.iter().copied().filter(|m| *m != ctx.net.me).collect();
+    st.allowed = members
+        .iter()
+        .copied()
+        .filter(|m| *m != ctx.net.me)
+        .collect();
     st.allowed.insert(inviter);
     insert_peer(ctx, inviter, conn, tag);
     // Entre invitados conecta el de id menor con los mayores (malla completa)
@@ -561,7 +622,8 @@ fn accept(ctx: &Ctx, st: &mut State) {
     for m in targets {
         if m != inviter && ctx.net.me < m {
             net::Net::dial(&ctx.net, m, "J1".into(), my_name(ctx));
-            st.pending.insert(m, (None, Instant::now() + DIAL_TIMEOUT, 1));
+            st.pending
+                .insert(m, (None, Instant::now() + DIAL_TIMEOUT, 1));
         }
     }
     for (id, (c, t)) in st.early.drain() {
@@ -609,6 +671,15 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
             a = ctx.action_rx.recv() => {
                 let Some(a) = a else { break };
                 if matches!(a, Action::Shutdown) {
+                    // Volcar los ajustes pendientes antes de salir: sin esto, un cambio
+                    // hecho justo antes de cerrar (p. ej. borrar un amigo) podía perderse
+                    // si aún no había pasado el tick de 500 ms que guarda `dirty`.
+                    if st.dirty {
+                        st.dirty = false;
+                        if let Err(e) = ctx.store.lock().unwrap().save() {
+                            log::error(&format!("no se pudo guardar al cerrar: {e:#}"));
+                        }
+                    }
                     shutdown_cleanly(&ctx, &mut st).await;
                     if let Some(done) = ctx.shutdown_done.take() {
                         let _ = done.send(());
@@ -641,7 +712,10 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             match code.parse::<EndpointId>() {
                 Ok(id) => {
                     if id == ctx.net.me {
-                        notify(ctx, "Ese es tu propio código. Pásaselo a un amigo para que te añada.");
+                        notify(
+                            ctx,
+                            "Ese es tu propio código. Pásaselo a un amigo para que te añada.",
+                        );
                         return;
                     }
                     let mut s = ctx.store.lock().unwrap();
@@ -655,7 +729,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                         notify(ctx, "Ese código ya está en tu lista.");
                         return;
                     }
-                    s.friends.push(Friend { id: id.to_string(), name: name.clone(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+                    s.friends.push(Friend {
+                        id: id.to_string(),
+                        name: name.clone(),
+                        volume: 1.0,
+                        muted: false,
+                        fav: false,
+                        last_seen: 0,
+                        selected: false,
+                    });
                     s.sort_friends();
                     let _ = s.save();
                     drop(s);
@@ -700,14 +782,22 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 return;
             }
             let mut s = ctx.store.lock().unwrap();
-            let members: Vec<String> = s.friends.iter().filter(|f| f.selected).map(|f| f.id.clone()).collect();
+            let members: Vec<String> = s
+                .friends
+                .iter()
+                .filter(|f| f.selected)
+                .map(|f| f.id.clone())
+                .collect();
             if members.is_empty() {
                 drop(s);
                 notify(ctx, "Marca a los amigos del grupo.");
                 return;
             }
             s.groups.retain(|g| g.name != name);
-            s.groups.push(crate::friends::Group { name: name.clone(), members });
+            s.groups.push(crate::friends::Group {
+                name: name.clone(),
+                members,
+            });
             let _ = s.save();
             drop(s);
             ui(ctx, UiEvent::Groups);
@@ -725,7 +815,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let ids: Vec<EndpointId> = {
                 let s = ctx.store.lock().unwrap();
-                s.friends.iter().filter(|f| f.selected).filter_map(|f| f.id.parse().ok()).collect()
+                s.friends
+                    .iter()
+                    .filter(|f| f.selected)
+                    .filter_map(|f| f.id.parse().ok())
+                    .collect()
             };
             call_ids(ctx, st, &ids);
         }
@@ -752,7 +846,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let ids: Vec<EndpointId> = {
                 let s = ctx.store.lock().unwrap();
-                s.groups.iter().find(|g| g.name == name).map(|g| g.members.iter().filter_map(|m| m.parse().ok()).collect()).unwrap_or_default()
+                s.groups
+                    .iter()
+                    .find(|g| g.name == name)
+                    .map(|g| g.members.iter().filter_map(|m| m.parse().ok()).collect())
+                    .unwrap_or_default()
             };
             call_ids(ctx, st, &ids);
         }
@@ -796,9 +894,22 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 text = text.chars().take(2000).collect();
                 notify(ctx, "Texto recortado a 2000 caracteres.");
             }
-            let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+            let conns: Vec<Connection> = ctx
+                .peers
+                .lock()
+                .unwrap()
+                .values()
+                .map(|p| p.conn.clone())
+                .collect();
             net::Net::send_chat(&conns, &text);
-            ui(ctx, UiEvent::Chat { from: "yo".into(), text, mine: true });
+            ui(
+                ctx,
+                UiEvent::Chat {
+                    from: "yo".into(),
+                    text,
+                    mine: true,
+                },
+            );
         }
         Action::CopyText(t) => copy_to_clipboard(ctx, &t, "Copiado."),
         Action::SetFriendVolume(id, v) => {
@@ -850,7 +961,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             {
                 let mut s = ctx.store.lock().unwrap();
                 s.settings.threshold = v;
-                let key = s.settings.input.clone().unwrap_or_else(|| "predeterminado".into());
+                let key = s
+                    .settings
+                    .input
+                    .clone()
+                    .unwrap_or_else(|| "predeterminado".into());
                 let preset = crate::friends::MicPreset {
                     threshold: s.settings.threshold,
                     mic_gain: s.settings.mic_gain,
@@ -868,7 +983,13 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             ctx.store.lock().unwrap().settings.my_name = clean.clone();
             st.dirty = true;
             if !clean.is_empty() {
-                let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+                let conns: Vec<Connection> = ctx
+                    .peers
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .map(|p| p.conn.clone())
+                    .collect();
                 for c in conns {
                     net::Net::send_name(&c, &clean);
                 }
@@ -1001,9 +1122,16 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             ctx.ctl.wake_ctl();
             ui(ctx, UiEvent::CallStarted);
             ui(ctx, UiEvent::Screen(1));
-            ui(ctx, UiEvent::Status("Sala creada (esperando invitados).".into()));
+            ui(
+                ctx,
+                UiEvent::Status("Sala creada (esperando invitados).".into()),
+            );
             emit_room_info(ctx, st);
-            copy_to_clipboard(ctx, &ticket, "Sala creada y código copiado al portapapeles.");
+            copy_to_clipboard(
+                ctx,
+                &ticket,
+                "Sala creada y código copiado al portapapeles.",
+            );
         }
         Action::RegenerateRoomCode => {
             if st.room_host != Some(ctx.net.me) || st.phase != Phase::Active {
@@ -1036,7 +1164,10 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 return;
             }
             let Some((host, sec)) = protocol::parse_room_ticket(&ticket_str) else {
-                notify(ctx, "Código de sala no válido (debe empezar por walkie://).");
+                notify(
+                    ctx,
+                    "Código de sala no válido (debe empezar por walkie://).",
+                );
                 return;
             };
             if host == ctx.net.me {
@@ -1045,7 +1176,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let name = {
                 let n = my_name(ctx);
-                if n.is_empty() { "Invitado".into() } else { n }
+                if n.is_empty() {
+                    "Invitado".into()
+                } else {
+                    n
+                }
             };
             let sec_hex = protocol::secret_to_hex(&sec);
             st.phase = Phase::Calling;
@@ -1061,7 +1196,10 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 ctx,
                 UiEvent::RoomAwaiting(true, "Esperando aprobación del anfitrión…".into()),
             );
-            ui(ctx, UiEvent::Status("Solicitando entrada a la sala…".into()));
+            ui(
+                ctx,
+                UiEvent::Status("Solicitando entrada a la sala…".into()),
+            );
             notify(ctx, "Solicitud enviada. Esperando al anfitrión…");
         }
         Action::PasteAndJoin => {
@@ -1079,7 +1217,10 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 ui(ctx, UiEvent::FillAddCode(trimmed.to_string()));
                 notify(ctx, "Código de amigo pegado: ponle nombre y pulsa AÑADIR.");
             } else {
-                notify(ctx, "El portapapeles no tiene un código de sala ni de amigo válido.");
+                notify(
+                    ctx,
+                    "El portapapeles no tiene un código de sala ni de amigo válido.",
+                );
             }
         }
         Action::ApproveRoomReq(id) => {
@@ -1184,7 +1325,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let name = {
                 let n = my_name(ctx);
-                if n.is_empty() { "Amigo".into() } else { n }
+                if n.is_empty() {
+                    "Amigo".into()
+                } else {
+                    n
+                }
             };
             net::Net::uni_write(&conn, format!("F1 {name}").into_bytes());
             notify(ctx, "Solicitud de amigo enviada.");
@@ -1203,7 +1348,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             if let Some(conn) = ctx.peers.lock().unwrap().get(&id).map(|p| p.conn.clone()) {
                 let name = {
                     let n = my_name(ctx);
-                    if n.is_empty() { "Amigo".into() } else { n }
+                    if n.is_empty() {
+                        "Amigo".into()
+                    } else {
+                        n
+                    }
                 };
                 net::Net::uni_write(&conn, format!("F2 {name}").into_bytes());
             }
@@ -1245,12 +1394,19 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 notify(ctx, "Solo puedes enviar imágenes dentro de una llamada.");
                 return;
             }
-            let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+            let conns: Vec<Connection> = ctx
+                .peers
+                .lock()
+                .unwrap()
+                .values()
+                .map(|p| p.conn.clone())
+                .collect();
             if conns.is_empty() {
                 notify(ctx, "Nadie conectado todavía para recibir la imagen.");
                 return;
             }
-            let max_bytes = ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes =
+                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
             let img = match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
                 Ok(i) => i,
                 Err(_) => {
@@ -1281,12 +1437,19 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 notify(ctx, "Solo puedes enviar archivos dentro de una llamada.");
                 return;
             }
-            let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+            let conns: Vec<Connection> = ctx
+                .peers
+                .lock()
+                .unwrap()
+                .values()
+                .map(|p| p.conn.clone())
+                .collect();
             if conns.is_empty() {
                 notify(ctx, "Nadie conectado todavía para recibir el archivo.");
                 return;
             }
-            let max_bytes = ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes =
+                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
             let ui_tx = ctx.ui.clone();
             let cancels = st.cancels.clone();
             let handle = tokio::runtime::Handle::current();
@@ -1368,11 +1531,13 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                     s.settings.deafen_key.clone(),
                 )
             };
-            let mut def = crate::friends::Stored::default();
-            def.my_name = my_name;
-            def.ptt_key = ptt_k;
-            def.mute_key = mute_k;
-            def.deafen_key = deaf_k;
+            let def = crate::friends::Stored {
+                my_name,
+                ptt_key: ptt_k,
+                mute_key: mute_k,
+                deafen_key: deaf_k,
+                ..Default::default()
+            };
             ctx.ctl.mode.store(def.mic_mode, Ordering::Relaxed);
             ctx.ctl.aec.store(def.aec, Ordering::Relaxed);
             ctx.ctl.ns_level.store(def.ns_level, Ordering::Relaxed);
@@ -1380,18 +1545,31 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             set_f32(&ctx.ctl.mic_gain, def.mic_gain);
             set_f32(&ctx.ctl.master_vol, def.master_vol);
             ctx.ctl.dnd.store(def.dnd, Ordering::Relaxed);
-            ctx.ctl.ptt_tail_ms.store(def.ptt_tail_ms, Ordering::Relaxed);
+            ctx.ctl
+                .ptt_tail_ms
+                .store(def.ptt_tail_ms, Ordering::Relaxed);
             set_f32(&ctx.ctl.threshold, def.threshold * def.threshold * 0.25);
             set_f32(&ctx.ctl.sounds, def.sounds);
-            ctx.ctl.prevent_sleep.store(def.prevent_sleep, Ordering::Relaxed);
-            ctx.ctl.join_leave_sounds.store(def.join_leave_sounds, Ordering::Relaxed);
-            ctx.ctl.overlay_enabled.store(def.overlay_enabled, Ordering::Relaxed);
-            ctx.ctl.mute_notes_in_call.store(def.mute_notes_in_call, Ordering::Relaxed);
+            ctx.ctl
+                .prevent_sleep
+                .store(def.prevent_sleep, Ordering::Relaxed);
+            ctx.ctl
+                .join_leave_sounds
+                .store(def.join_leave_sounds, Ordering::Relaxed);
+            ctx.ctl
+                .overlay_enabled
+                .store(def.overlay_enabled, Ordering::Relaxed);
+            ctx.ctl
+                .mute_notes_in_call
+                .store(def.mute_notes_in_call, Ordering::Relaxed);
             ctx.store.lock().unwrap().settings = def;
             st.dirty = true;
             crate::overlay::update(crate::overlay::OverlayState::default());
             ui(ctx, UiEvent::SettingsReset);
-            notify(ctx, "Ajustes restablecidos (tus amigos y nombre se conservan).");
+            notify(
+                ctx,
+                "Ajustes restablecidos (tus amigos y nombre se conservan).",
+            );
         }
         Action::PttDown => {
             ctx.ctl.ptt.store(true, Ordering::Relaxed);
@@ -1406,7 +1584,7 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let ids: Vec<EndpointId> = {
                 let s = ctx.store.lock().unwrap();
-                match s.settings.recent.get(index.max(0) as usize) {
+                match s.settings.recent.get(index) {
                     Some(r) => r.ids.iter().filter_map(|i| i.parse().ok()).collect(),
                     None => Vec::new(),
                 }
@@ -1417,7 +1595,10 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             let who: String = {
                 let s = ctx.store.lock().unwrap();
-                ids.iter().map(|id| s.name_for(id)).collect::<Vec<_>>().join(", ")
+                ids.iter()
+                    .map(|id| s.name_for(id))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             };
             notify(ctx, &format!("Volviendo a llamar a {who}…"));
             call_ids(ctx, st, &ids);
@@ -1482,7 +1663,13 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             }
             drop(g);
             if target {
-                notify(ctx, &format!("Escuchando SOLO a {} (los demás bajan).", name_for(ctx, &id)));
+                notify(
+                    ctx,
+                    &format!(
+                        "Escuchando SOLO a {} (los demás bajan).",
+                        name_for(ctx, &id)
+                    ),
+                );
             }
         }
         Action::AnswerWaiting => {
@@ -1558,7 +1745,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 s.settings.presets.retain(|p| p.name != clean);
                 s.settings.presets.push(p);
                 let _ = s.save();
-                s.settings.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+                s.settings
+                    .presets
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>()
             };
             ui(ctx, UiEvent::Presets(names));
             notify(ctx, &format!("Preset «{clean}» guardado."));
@@ -1568,7 +1759,11 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 let mut s = ctx.store.lock().unwrap();
                 s.settings.presets.retain(|p| p.name != name);
                 let _ = s.save();
-                s.settings.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+                s.settings
+                    .presets
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect::<Vec<_>>()
             };
             ui(ctx, UiEvent::Presets(names));
             notify(ctx, &format!("Preset «{name}» borrado."));
@@ -1603,6 +1798,13 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
 fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
     match e {
         NetEvent::DialedOk(id, conn, tag) => {
+            // Sonda «¿quién está?»: la conexión debe QUEDAR VIVA para que llegue
+            // el P2 del remoto; la cierran el propio P2 o su cierre (Closed).
+            // Cerrarla aquí mataba la respuesta en vuelo y la sonda podía marcar
+            // «no conectado» a gente en línea (hallado en la auditoría beta7).
+            if st.probe_pending.contains_key(&id) {
+                return;
+            }
             let purpose = st.pending.get(&id).map(|(_, _, p)| *p);
             match purpose {
                 Some(0) => {
@@ -1647,11 +1849,21 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
             }
             let who = name_for(ctx, &id);
             if st.phase == Phase::Active {
-                ctx.recon.lock().unwrap().insert(id, (Instant::now(), Instant::now() + RECON_WINDOW));
-                notify(ctx, &format!("Sin conexión con {who}; reintentando 30 s…"));
+                // La ventana NO se reinicia en cada fallo: se conserva el plazo
+                // original y solo se avisa la primera vez (bug-hunt beta7, C-2).
+                let is_new = {
+                    let mut r = ctx.recon.lock().unwrap();
+                    recon_open_map(&mut r, id, Instant::now())
+                };
+                if is_new {
+                    notify(ctx, &format!("Sin conexión con {who}; reintentando 30 s…"));
+                }
             } else {
                 notify(ctx, &format!("No se pudo conectar con {who}."));
-                if st.phase == Phase::Calling && st.pending.is_empty() && ctx.peers.lock().unwrap().is_empty() {
+                if st.phase == Phase::Calling
+                    && st.pending.is_empty()
+                    && ctx.peers.lock().unwrap().is_empty()
+                {
                     end_call(ctx, st, "No se pudo llamar.");
                 }
             }
@@ -1684,7 +1896,11 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                         ctx.ctl.ringing.store(true, Ordering::Relaxed);
                         ctx.ctl.wake_ctl();
                         ctx.snd.ring_on();
-                        let count = st.ringing.as_ref().map(|(_, _, m, _, _)| m.len()).unwrap_or(0);
+                        let count = st
+                            .ringing
+                            .as_ref()
+                            .map(|(_, _, m, _, _)| m.len())
+                            .unwrap_or(0);
                         let who = name_for(ctx, &id);
                         ui(ctx, UiEvent::Incoming(true, who, count));
                     }
@@ -1711,13 +1927,13 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                     .ringing
                     .as_ref()
                     .is_some_and(|(_, _, members, _, _)| members.contains(&id));
-                if (st.phase == Phase::Active || st.phase == Phase::Calling) && st.allowed.contains(&id) {
-                    if let Some((c, _, _)) = st.pending.remove(&id) {
-                        if let Some((old, old_tag)) = c {
-                            // No cerrar la conexión si es la MISMA que acaba de mandar J1 al aceptar.
-                            if old_tag != tag {
-                                close_conn(&old);
-                            }
+                if (st.phase == Phase::Active || st.phase == Phase::Calling)
+                    && st.allowed.contains(&id)
+                {
+                    if let Some((Some((old, old_tag)), _, _)) = st.pending.remove(&id) {
+                        // No cerrar la conexión si es la MISMA que acaba de mandar J1 al aceptar.
+                        if old_tag != tag {
+                            close_conn(&old);
                         }
                     }
                     insert_peer(ctx, id, conn, tag);
@@ -1728,8 +1944,15 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                         st.phase = Phase::Active;
                         ui(ctx, UiEvent::Status("En llamada.".into()));
                     }
-                } else if (known || vouched_by_invite) && (st.phase == Phase::Ringing || st.phase == Phase::Idle) {
-                    st.early.insert(id, (conn, tag));
+                } else if (known || vouched_by_invite)
+                    && (st.phase == Phase::Ringing || st.phase == Phase::Idle)
+                {
+                    // La conexión anterior en `early` se cierra al reemplazarla:
+                    // antes se descartaba sin cerrar y su tarea seguía viva hasta
+                    // el timeout de inactividad (bug-hunt beta7, M-1).
+                    if let Some((old, _)) = st.early.insert(id, (conn, tag)) {
+                        close_conn(&old);
+                    }
                 } else {
                     close_conn(&conn);
                 }
@@ -1797,7 +2020,8 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 for m in targets {
                     if m != id && ctx.net.me < m && !ctx.peers.lock().unwrap().contains_key(&m) {
                         net::Net::dial(&ctx.net, m, "J1".into(), my_name(ctx));
-                        st.pending.insert(m, (None, Instant::now() + DIAL_TIMEOUT, 1));
+                        st.pending
+                            .insert(m, (None, Instant::now() + DIAL_TIMEOUT, 1));
                     }
                 }
                 for (eid, (c, t)) in st.early.drain() {
@@ -1902,15 +2126,26 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
             match kind {
                 ReplyKind::Reject => notify(ctx, &format!("{who} ha rechazado la llamada.")),
                 ReplyKind::Busy => notify(ctx, &format!("{who} está ocupado.")),
-                ReplyKind::Version => notify(ctx, &format!("{who} usa otra versión: actualizad los dos.")),
+                ReplyKind::Version => {
+                    notify(ctx, &format!("{who} usa otra versión: actualizad los dos."))
+                }
             }
-            if st.phase == Phase::Calling && st.pending.is_empty() && ctx.peers.lock().unwrap().is_empty() {
+            if st.phase == Phase::Calling
+                && st.pending.is_empty()
+                && ctx.peers.lock().unwrap().is_empty()
+            {
                 end_call(ctx, st, "Llamada fallida.");
             }
         }
         NetEvent::Bye(id, tag) => {
             // Despedida limpia: colgar NO se trata como caída ni lanza reconexión de 30 s.
-            let was_peer = ctx.peers.lock().unwrap().get(&id).map(|p| p.tag == tag).unwrap_or(false);
+            let was_peer = ctx
+                .peers
+                .lock()
+                .unwrap()
+                .get(&id)
+                .map(|p| p.tag == tag)
+                .unwrap_or(false);
             if was_peer {
                 let who = name_for(ctx, &id);
                 ctx.peers.lock().unwrap().remove(&id);
@@ -1957,7 +2192,8 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                     && !st.pending.contains_key(&new)
                 {
                     net::Net::dial(&ctx.net, new, "J1".into(), my_name(ctx));
-                    st.pending.insert(new, (None, Instant::now() + DIAL_TIMEOUT, 1));
+                    st.pending
+                        .insert(new, (None, Instant::now() + DIAL_TIMEOUT, 1));
                 }
             }
         }
@@ -1968,7 +2204,14 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
             }
             ctx.store.lock().unwrap().touch_friend(&id);
             let from = name_for(ctx, &id);
-            ui(ctx, UiEvent::Chat { from, text, mine: false });
+            ui(
+                ctx,
+                UiEvent::Chat {
+                    from,
+                    text,
+                    mine: false,
+                },
+            );
         }
         NetEvent::FileStream(id, stream) => {
             let allowed = ctx.peers.lock().unwrap().contains_key(&id) || st.allowed.contains(&id);
@@ -1976,7 +2219,8 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 return;
             }
             let from = name_for(ctx, &id);
-            let max_bytes = ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes =
+                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
             crate::xfer::spawn_recv_file(
                 from,
                 stream,
@@ -1989,13 +2233,19 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
         NetEvent::Closed(id, tag) => {
             let short: String = id.to_string().chars().take(8).collect();
             crate::diag::event(&format!("net_closed peer={short} tag={tag}")); // TEMP-TEST
-            // sonda «¿quién está?» cerrada sin P2 → no está conectado
+                                                                               // sonda «¿quién está?» cerrada sin P2 → no está conectado
             if st.probe_pending.remove(&id).is_some() {
                 probe_done(ctx, st, &id, false, 0);
                 return;
             }
             // ¿era el par activo?
-            let was_peer = ctx.peers.lock().unwrap().get(&id).map(|p| p.tag == tag).unwrap_or(false);
+            let was_peer = ctx
+                .peers
+                .lock()
+                .unwrap()
+                .get(&id)
+                .map(|p| p.tag == tag)
+                .unwrap_or(false);
             if was_peer {
                 ctx.peers.lock().unwrap().remove(&id);
                 if ctx.ctl.join_leave_sounds.load(Ordering::Relaxed) {
@@ -2005,11 +2255,20 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                     let who = name_for(ctx, &id);
                     if st.room_host == Some(id) {
                         st.host_grace_until = Some(Instant::now() + HOST_GRACE);
-                        notify(ctx, &format!("{who} (anfitrión) se desconectó; sala abierta 30 s…"));
+                        notify(
+                            ctx,
+                            &format!("{who} (anfitrión) se desconectó; sala abierta 30 s…"),
+                        );
                     } else {
-                        notify(ctx, &format!("{who} se ha desconectado; reintentando 30 s…"));
+                        notify(
+                            ctx,
+                            &format!("{who} se ha desconectado; reintentando 30 s…"),
+                        );
                     }
-                    ctx.recon.lock().unwrap().insert(id, (Instant::now(), Instant::now() + RECON_WINDOW));
+                    ctx.recon
+                        .lock()
+                        .unwrap()
+                        .insert(id, (Instant::now(), Instant::now() + RECON_WINDOW));
                 }
             }
             // ¿timbre cancelado?
@@ -2025,10 +2284,10 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 }
             }
             // ¿pendiente que se cerró antes de contestar?
-            let pending_kind = st
-                .pending
-                .get(&id)
-                .and_then(|(c, _, p)| c.as_ref().and_then(|(_, t)| if *t == tag { Some(*p) } else { None }));
+            let pending_kind = st.pending.get(&id).and_then(|(c, _, p)| {
+                c.as_ref()
+                    .and_then(|(_, t)| if *t == tag { Some(*p) } else { None })
+            });
             match pending_kind {
                 Some(0) => {
                     st.pending.remove(&id);
@@ -2073,8 +2332,15 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
             }
             _ => {
                 if st.phase == Phase::Active {
-                    ctx.recon.lock().unwrap().insert(id, (Instant::now(), Instant::now() + RECON_WINDOW));
-                    notify(ctx, &format!("Reintentando con {who}…"));
+                    // Igual que en DialedFail: conservar el plazo original y
+                    // avisar solo la primera vez (bug-hunt beta7, C-2).
+                    let is_new = {
+                        let mut r = ctx.recon.lock().unwrap();
+                        recon_open_map(&mut r, id, Instant::now())
+                    };
+                    if is_new {
+                        notify(ctx, &format!("Reintentando con {who}…"));
+                    }
                 } else {
                     notify(ctx, &format!("No se pudo conectar con {who}."));
                 }
@@ -2088,7 +2354,9 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
         let mut recon = ctx.recon.lock().unwrap();
         let ids: Vec<EndpointId> = recon.keys().copied().collect();
         for id in ids {
-            let Some((next, until)) = recon.get_mut(&id) else { continue };
+            let Some((next, until)) = recon.get_mut(&id) else {
+                continue;
+            };
             if now > *until {
                 lost.push(id);
             } else if now >= *next {
@@ -2103,7 +2371,8 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
     for id in retry {
         if !st.pending.contains_key(&id) && !ctx.peers.lock().unwrap().contains_key(&id) {
             net::Net::dial(&ctx.net, id, "J1".into(), my_name(ctx));
-            st.pending.insert(id, (None, Instant::now() + DIAL_TIMEOUT, 1));
+            st.pending
+                .insert(id, (None, Instant::now() + DIAL_TIMEOUT, 1));
         }
     }
     for id in &lost {
@@ -2123,7 +2392,10 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
         }
     }
     // Caducidad del aviso de 2ª llamada (30 s)
-    if let Some((id, conn, ..)) = st.waiting_in.take_if(|(_, _, _, _, started)| now.duration_since(*started) > WAITING_TIMEOUT) {
+    if let Some((id, conn, ..)) = st
+        .waiting_in
+        .take_if(|(_, _, _, _, started)| now.duration_since(*started) > WAITING_TIMEOUT)
+    {
         reply_and_close(conn, b"B1");
         ui(ctx, UiEvent::WaitingIn(false, String::new()));
         notify(ctx, &format!("Llamada perdida de {}.", name_for(ctx, &id)));
@@ -2162,7 +2434,10 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
         st.host_grace_until = None;
         st.room_host = None;
         emit_room_info(ctx, st);
-        notify(ctx, "El anfitrión no volvió; la sala sigue como llamada normal.");
+        notify(
+            ctx,
+            "El anfitrión no volvió; la sala sigue como llamada normal.",
+        );
     }
     // Fin de llamada si no queda nadie (si soy anfitrión de una sala, espero invitados)
     if st.phase == Phase::Calling && st.pending.is_empty() && ctx.peers.lock().unwrap().is_empty() {
@@ -2181,7 +2456,7 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
         st.dirty = false;
         let s = ctx.store.lock().unwrap();
         if let Err(e) = s.save() {
-            eprintln!("no se pudo guardar: {e:#}");
+            log::error(&format!("no se pudo guardar: {e:#}"));
         }
     }
 }
@@ -2195,8 +2470,14 @@ fn save_report(ctx: &Ctx) {
     let (input, output) = {
         let s = ctx.store.lock().unwrap();
         (
-            s.settings.input.clone().unwrap_or_else(|| "predeterminado".into()),
-            s.settings.output.clone().unwrap_or_else(|| "predeterminado".into()),
+            s.settings
+                .input
+                .clone()
+                .unwrap_or_else(|| "predeterminado".into()),
+            s.settings
+                .output
+                .clone()
+                .unwrap_or_else(|| "predeterminado".into()),
         )
     };
     let in_rate = ctx.ctl.in_rate.load(Ordering::Relaxed);
@@ -2220,7 +2501,11 @@ fn save_report(ctx: &Ctx) {
         if dnd { "ON" } else { "OFF" },
     ));
     let mode = ctx.ctl.mode.load(Ordering::Relaxed);
-    let mode = match mode { 1 => "por voz", 2 => "pulsar para hablar", _ => "abierto" };
+    let mode = match mode {
+        1 => "por voz",
+        2 => "pulsar para hablar",
+        _ => "abierto",
+    };
     let thr = crate::state::get_f32(&ctx.ctl.threshold);
     r.push_str(&format!("Modo de micro: {mode}\nUmbral de voz: {thr:.3}\n"));
     r.push_str(&format!(
@@ -2256,7 +2541,10 @@ fn save_report(ctx: &Ctx) {
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("WalkieRust_informe_{}.txt", log::ymd_hms(now)));
     match std::fs::write(&path, &r) {
-        Ok(()) => notify(ctx, &format!("Informe guardado en Descargas: {}", path.display())),
+        Ok(()) => notify(
+            ctx,
+            &format!("Informe guardado en Descargas: {}", path.display()),
+        ),
         Err(e) => {
             log::error(&format!("no pude guardar informe: {e}"));
             notify(ctx, &format!("No pude guardar el informe: {e}"));
@@ -2273,7 +2561,10 @@ fn export_backup(ctx: &Ctx) {
         }
     };
     let dir = downloads_dir();
-    let path = dir.join(format!("WalkieRust_backup_SECRETO_{}.json", log::ymd_hms(log::now_secs())));
+    let path = dir.join(format!(
+        "WalkieRust_backup_SECRETO_{}.json",
+        log::ymd_hms(log::now_secs())
+    ));
     let res = ctx.store.lock().unwrap().export_backup_to(&path, &key);
     match res {
         Ok(()) => notify(
@@ -2302,7 +2593,10 @@ fn import_backup(ctx: &Ctx) {
         })
         .max();
     let Some(path) = latest else {
-        notify(ctx, "No hay ningún archivo WalkieRust_backup_*.json en Descargas.");
+        notify(
+            ctx,
+            "No hay ningún archivo WalkieRust_backup_*.json en Descargas.",
+        );
         return;
     };
     match Store::import_backup_from(&path, &crate::friends::data_dir()) {
@@ -2351,12 +2645,22 @@ fn probe_done(ctx: &Ctx, st: &mut State, id: &EndpointId, online: bool, rtt_ms: 
         let mut p = ctx.probes.lock().unwrap();
         p.insert(
             id.to_string(),
-            ProbeInfo { online, rtt_ms, at: log::now_secs() },
+            ProbeInfo {
+                online,
+                rtt_ms,
+                at: log::now_secs(),
+            },
         );
     }
     if st.probe_pending.is_empty() {
         ui(ctx, UiEvent::Probing(false));
-        let n = ctx.probes.lock().unwrap().values().filter(|i| i.online).count();
+        let n = ctx
+            .probes
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|i| i.online)
+            .count();
         notify(ctx, &format!("Sonda terminada: {n} en línea."));
     }
     ui(ctx, UiEvent::Friends);
@@ -2364,18 +2668,21 @@ fn probe_done(ctx: &Ctx, st: &mut State, id: &EndpointId, online: bool, rtt_ms: 
 
 /// Presets incorporados (además de los que guarda el usuario).
 fn builtin_preset(name: &str) -> Option<NamedPreset> {
-    let p = |mic_mode, threshold, ns_level, ns_mix, aec, mic_gain, master_vol, sounds, auto_level| NamedPreset {
-        name: String::new(),
-        mic_mode,
-        threshold,
-        ns_level,
-        ns_mix,
-        aec,
-        mic_gain,
-        master_vol,
-        sounds,
-        auto_level,
-    };
+    let p =
+        |mic_mode, threshold, ns_level, ns_mix, aec, mic_gain, master_vol, sounds, auto_level| {
+            NamedPreset {
+                name: String::new(),
+                mic_mode,
+                threshold,
+                ns_level,
+                ns_mix,
+                aec,
+                mic_gain,
+                master_vol,
+                sounds,
+                auto_level,
+            }
+        };
     match name {
         // juego: PTT + ruido medio y nada más molesto
         "Juego" => Some(p(2, 0.35, 2, 1.0, false, 1.0, 1.0, 0.6, true)),
@@ -2390,7 +2697,14 @@ fn builtin_preset(name: &str) -> Option<NamedPreset> {
 /// Aplica un preset (incorporado o propio) en caliente y refresca la interfaz.
 fn apply_preset(ctx: &Ctx, st: &mut State, name: &str) {
     let Some(p) = builtin_preset(name).or_else(|| {
-        ctx.store.lock().unwrap().settings.presets.iter().find(|p| p.name == name).cloned()
+        ctx.store
+            .lock()
+            .unwrap()
+            .settings
+            .presets
+            .iter()
+            .find(|p| p.name == name)
+            .cloned()
     }) else {
         notify(ctx, "Ese preset no existe.");
         return;
@@ -2435,7 +2749,9 @@ fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
             set_f32(&ctx.ctl.master_vol, def.master_vol);
             set_f32(&ctx.ctl.sounds, def.sounds);
             ctx.ctl.auto_level.store(def.auto_level, Ordering::Relaxed);
-            ctx.ctl.ptt_tail_ms.store(def.ptt_tail_ms, Ordering::Relaxed);
+            ctx.ctl
+                .ptt_tail_ms
+                .store(def.ptt_tail_ms, Ordering::Relaxed);
             let mut s = ctx.store.lock().unwrap();
             s.settings.mic_mode = def.mic_mode;
             s.settings.threshold = def.threshold;
@@ -2462,10 +2778,18 @@ fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
             notify(ctx, "Atajos borrados (captura de nuevo los que quieras).");
         }
         _ => {
-            ctx.ctl.overlay_enabled.store(def.overlay_enabled, Ordering::Relaxed);
-            ctx.ctl.prevent_sleep.store(def.prevent_sleep, Ordering::Relaxed);
-            ctx.ctl.join_leave_sounds.store(def.join_leave_sounds, Ordering::Relaxed);
-            ctx.ctl.mute_notes_in_call.store(def.mute_notes_in_call, Ordering::Relaxed);
+            ctx.ctl
+                .overlay_enabled
+                .store(def.overlay_enabled, Ordering::Relaxed);
+            ctx.ctl
+                .prevent_sleep
+                .store(def.prevent_sleep, Ordering::Relaxed);
+            ctx.ctl
+                .join_leave_sounds
+                .store(def.join_leave_sounds, Ordering::Relaxed);
+            ctx.ctl
+                .mute_notes_in_call
+                .store(def.mute_notes_in_call, Ordering::Relaxed);
             {
                 let mut s = ctx.store.lock().unwrap();
                 s.settings.overlay_enabled = def.overlay_enabled;
@@ -2501,6 +2825,38 @@ mod tests {
     use iroh::SecretKey;
     use rusty_opus::{Application, OpusEncoder};
     use tokio::sync::mpsc::unbounded_channel;
+
+    #[test]
+    fn recon_fallo_repetido_no_alarga_la_ventana() {
+        // Regresión C-2 (bug-hunt beta7): cada fallo de reintento reiniciaba el
+        // plazo de 30 s → reconexión infinita, avisos repetidos y llamada que
+        // nunca terminaba. La ventana debe caducar en su fecha ORIGINAL.
+        let mut m: HashMap<EndpointId, (Instant, Instant)> = HashMap::new();
+        let id = SecretKey::generate().public();
+        let t0 = Instant::now();
+        assert!(recon_open_map(&mut m, id, t0), "la primera vez es nueva");
+        let end0 = m[&id].1;
+        assert!(end0 > t0, "la ventana está abierta en el futuro");
+
+        // el reintento falla 10 s después: el plazo NO se alarga
+        let t1 = t0 + Duration::from_secs(10);
+        assert!(!recon_open_map(&mut m, id, t1), "no es nueva");
+        assert_eq!(m[&id].1, end0, "el fin de la ventana se conserva");
+        // el reintento se puede reintentar (next disponible ya)
+        assert!(m[&id].0 <= t1);
+
+        // y otro fallo justo antes de caducar tampoco la alarga
+        let t2 = end0 - Duration::from_millis(200);
+        assert!(!recon_open_map(&mut m, id, t2));
+        assert_eq!(m[&id].1, end0);
+
+        // tras caducar (simulada por el tick que la borra), una nueva
+        // desconexión abre una ventana NUEVA con su propio plazo
+        m.remove(&id);
+        let t3 = end0 + Duration::from_secs(1);
+        assert!(recon_open_map(&mut m, id, t3));
+        assert!(m[&id].1 > end0);
+    }
 
     #[test]
     fn full_call_accept_bidirectional_opus_and_clean_hangup() {
@@ -2713,7 +3069,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, idb, "B");
@@ -2756,7 +3115,9 @@ mod tests {
             let mut ringing = false;
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Incoming(true, _, _)) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
                     ringing = true;
                     break;
                 }
@@ -2766,7 +3127,8 @@ mod tests {
 
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida) {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2774,10 +3136,16 @@ mod tests {
 
             // Cerrar la app B -> envía Q1 y notifica `shutdown_done`
             b.8.send(Action::Shutdown).unwrap();
-            assert!(done_rx.recv_timeout(Duration::from_secs(2)).is_ok(), "shutdown debe terminar rápido");
+            assert!(
+                done_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+                "shutdown debe terminar rápido"
+            );
             tokio::time::sleep(Duration::from_millis(400)).await;
             assert!(a.2.lock().unwrap().is_empty(), "A debe colgar al cerrar B");
-            assert!(a.3.lock().unwrap().is_empty(), "A NO debe entrar en reconexión al cerrar B");
+            assert!(
+                a.3.lock().unwrap().is_empty(),
+                "A NO debe entrar en reconexión al cerrar B"
+            );
         });
     }
 
@@ -2801,14 +3169,14 @@ mod tests {
                 let mut store = Store::default();
                 for (fid, name, sel) in friends {
                     store.friends.push(Friend {
-                    id: fid.to_string(),
-                    name: name.into(),
-                    volume: 1.0,
-                    muted: false,
-                    fav: false,
-                    last_seen: 0,
-                    selected: sel,
-                });
+                        id: fid.to_string(),
+                        name: name.into(),
+                        volume: 1.0,
+                        muted: false,
+                        fav: false,
+                        last_seen: 0,
+                        selected: sel,
+                    });
                 }
                 let store = Arc::new(Mutex::new(store));
                 let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
@@ -2819,7 +3187,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, vec![(idb, "B", true), (idc, "C", false)]);
@@ -2831,19 +3202,46 @@ mod tests {
             let (net_c, rx_c) = Net::start(c.0, c.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_c, net_rx: rx_c, action_rx: c.9, ui: c.6,
-                peers: c.2.clone(), recon: c.3.clone(), store: c.1,
-                ctl: c.4.clone(), snd: c.5, probes: c.11.clone(), hot: c.10, shutdown_done: None,
+                net: net_c,
+                net_rx: rx_c,
+                action_rx: c.9,
+                ui: c.6,
+                peers: c.2.clone(),
+                recon: c.3.clone(),
+                store: c.1,
+                ctl: c.4.clone(),
+                snd: c.5,
+                probes: c.11.clone(),
+                hot: c.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2852,14 +3250,17 @@ mod tests {
             a.8.send(Action::CallSelection).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Incoming(true, _, _)) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
                     break;
                 }
             }
             b.8.send(Action::Accept).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida) {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -2875,25 +3276,32 @@ mod tests {
             let mut c_ringing = false;
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Incoming(true, _, _)) = c.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    c.7.recv_timeout(Duration::from_millis(100))
+                {
                     c_ringing = true;
                     break;
                 }
             }
-            assert!(c_ringing, "C debe recibir la invitación en mitad de llamada");
+            assert!(
+                c_ringing,
+                "C debe recibir la invitación en mitad de llamada"
+            );
             c.8.send(Action::Accept).unwrap();
 
             let mut full_mesh = false;
             let deadline = Instant::now() + Duration::from_secs(8);
             while Instant::now() < deadline {
-                let ag = a.2.lock().unwrap();
-                let bg = b.2.lock().unwrap();
-                let cg = c.2.lock().unwrap();
-                if ag.len() == 2 && bg.len() == 2 && cg.len() == 2 {
+                let done = {
+                    let ag = a.2.lock().unwrap();
+                    let bg = b.2.lock().unwrap();
+                    let cg = c.2.lock().unwrap();
+                    ag.len() == 2 && bg.len() == 2 && cg.len() == 2
+                };
+                if done {
                     full_mesh = true;
                     break;
                 }
-                drop(ag); drop(bg); drop(cg);
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             assert!(
@@ -2909,14 +3317,20 @@ mod tests {
             let mut got_chat = false;
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Chat { text, mine: false, .. }) = c.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Chat {
+                    text, mine: false, ..
+                }) = c.7.recv_timeout(Duration::from_millis(100))
+                {
                     if text == "hola C" {
                         got_chat = true;
                         break;
                     }
                 }
             }
-            assert!(got_chat, "C debe recibir el chat de B dentro de la malla de 3");
+            assert!(
+                got_chat,
+                "C debe recibir el chat de B dentro de la malla de 3"
+            );
         });
     }
 
@@ -2938,14 +3352,14 @@ mod tests {
                 let mut store = Store::default();
                 if let Some((fid, name)) = friend {
                     store.friends.push(Friend {
-                    id: fid.to_string(),
-                    name: name.into(),
-                    volume: 1.0,
-                    muted: false,
-                    fav: false,
-                    last_seen: 0,
-                    selected: true,
-                });
+                        id: fid.to_string(),
+                        name: name.into(),
+                        volume: 1.0,
+                        muted: false,
+                        fav: false,
+                        last_seen: 0,
+                        selected: true,
+                    });
                 }
                 let store = Arc::new(Mutex::new(store));
                 let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
@@ -2956,7 +3370,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, Some((idb, "B")));
@@ -2968,14 +3385,32 @@ mod tests {
             let (net_s, _rx_s) = Net::start(stranger.0, stranger.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2992,7 +3427,9 @@ mod tests {
             a.8.send(Action::CallSelection).unwrap();
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Incoming(true, _, _)) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
                     break;
                 }
             }
@@ -3050,7 +3487,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, idb, "B", false);
@@ -3059,14 +3499,32 @@ mod tests {
             let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -3087,7 +3545,10 @@ mod tests {
                 }
             }
             assert!(!b_rang, "con No molestar activo, B no debe sonar");
-            assert!(got_busy, "A debe recibir respuesta ocupado (B1) cuando B tiene DND");
+            assert!(
+                got_busy,
+                "A debe recibir respuesta ocupado (B1) cuando B tiene DND"
+            );
         });
     }
 
@@ -3118,7 +3579,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, "HostA");
@@ -3130,19 +3594,46 @@ mod tests {
             let (net_c, rx_c) = Net::start(c.0, c.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_c, net_rx: rx_c, action_rx: c.9, ui: c.6,
-                peers: c.2.clone(), recon: c.3.clone(), store: c.1,
-                ctl: c.4.clone(), snd: c.5, probes: c.11.clone(), hot: c.10, shutdown_done: None,
+                net: net_c,
+                net_rx: rx_c,
+                action_rx: c.9,
+                ui: c.6,
+                peers: c.2.clone(),
+                recon: c.3.clone(),
+                store: c.1,
+                ctl: c.4.clone(),
+                snd: c.5,
+                probes: c.11.clone(),
+                hot: c.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -3152,12 +3643,21 @@ mod tests {
             let mut ticket = String::new();
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::RoomInfo { active: true, is_host: true, code, .. }) = a.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::RoomInfo {
+                    active: true,
+                    is_host: true,
+                    code,
+                    ..
+                }) = a.7.recv_timeout(Duration::from_millis(100))
+                {
                     ticket = code;
                     break;
                 }
             }
-            assert!(ticket.starts_with("walkie://"), "debe emitir ticket de sala");
+            assert!(
+                ticket.starts_with("walkie://"),
+                "debe emitir ticket de sala"
+            );
 
             // C intenta entrar con secreto falso -> debe ser rechazado (W3)
             let fake_ticket = protocol::format_room_ticket(&ida, &[0xFFu8; 16]);
@@ -3180,7 +3680,10 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
                 if let Ok(UiEvent::RoomReqs(list)) = a.7.recv_timeout(Duration::from_millis(100)) {
-                    if list.iter().any(|(id, name)| id == &idb.to_string() && name == "GuestB") {
+                    if list
+                        .iter()
+                        .any(|(id, name)| id == &idb.to_string() && name == "GuestB")
+                    {
                         a_saw_req = true;
                         break;
                     }
@@ -3192,7 +3695,8 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(5);
             let mut both_in = false;
             while Instant::now() < deadline {
-                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida) {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
                     both_in = true;
                     break;
                 }
@@ -3221,14 +3725,22 @@ mod tests {
             let mut b_is_host = false;
             let deadline = Instant::now() + Duration::from_secs(4);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::RoomInfo { is_host: true, code, .. }) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::RoomInfo {
+                    is_host: true,
+                    code,
+                    ..
+                }) = b.7.recv_timeout(Duration::from_millis(100))
+                {
                     if code.starts_with("walkie://") {
                         b_is_host = true;
                         break;
                     }
                 }
             }
-            assert!(b_is_host, "B debe recibir el rol de anfitrión con nuevo código");
+            assert!(
+                b_is_host,
+                "B debe recibir el rol de anfitrión con nuevo código"
+            );
 
             // Ahora B (nuevo anfitrión) expulsa a A -> A sale SIN reconexión
             b.8.send(Action::KickPeer(ida)).unwrap();
@@ -3244,7 +3756,10 @@ mod tests {
             }
             assert!(a_kicked, "A debe recibir expulsión K1 del nuevo anfitrión");
             assert!(a.2.lock().unwrap().is_empty());
-            assert!(a.3.lock().unwrap().is_empty(), "expulsado NO debe reconectar");
+            assert!(
+                a.3.lock().unwrap().is_empty(),
+                "expulsado NO debe reconectar"
+            );
             let _ = idc;
         });
     }
@@ -3274,7 +3789,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, "Dragon");
@@ -3286,14 +3804,32 @@ mod tests {
             let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -3303,7 +3839,9 @@ mod tests {
             let mut ticket = String::new();
             let deadline = Instant::now() + Duration::from_secs(3);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::RoomInfo { code, .. }) = a.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::RoomInfo { code, .. }) =
+                    a.7.recv_timeout(Duration::from_millis(100))
+                {
                     ticket = code;
                     break;
                 }
@@ -3320,7 +3858,8 @@ mod tests {
             a.8.send(Action::ApproveRoomReq(idb)).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida) {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3331,8 +3870,12 @@ mod tests {
             let mut b_got_req = false;
             let deadline = Instant::now() + Duration::from_secs(4);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::FriendReqs(list)) = b.7.recv_timeout(Duration::from_millis(100)) {
-                    if list.iter().any(|(id, name)| id == &ida.to_string() && name == "Dragon") {
+                if let Ok(UiEvent::FriendReqs(list)) = b.7.recv_timeout(Duration::from_millis(100))
+                {
+                    if list
+                        .iter()
+                        .any(|(id, name)| id == &ida.to_string() && name == "Dragon")
+                    {
                         b_got_req = true;
                         break;
                     }
@@ -3352,7 +3895,10 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            assert!(both_friends, "ambos deben quedar guardados como amigos tras F1/F2");
+            assert!(
+                both_friends,
+                "ambos deben quedar guardados como amigos tras F1/F2"
+            );
         });
     }
 
@@ -3389,7 +3935,10 @@ mod tests {
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
                 let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
             };
 
             let a = make_node(ka, idb, "B");
@@ -3398,28 +3947,49 @@ mod tests {
             let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
 
             tokio::spawn(run(Ctx {
-                net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6.clone(),
-                peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6.clone(),
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
-                net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6.clone(),
-                peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6.clone(),
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
             a.8.send(Action::CallSelection).unwrap();
             let deadline = Instant::now() + Duration::from_secs(8);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::Incoming(true, _, _)) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
                     break;
                 }
             }
             b.8.send(Action::Accept).unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             while Instant::now() < deadline {
-                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida) {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -3427,7 +3997,12 @@ mod tests {
 
             // Enviar payload de ~120 KB (> 3 chunks de 32 KB) por stream QUIC prioridad baja
             let payload: Vec<u8> = (0..120_000).map(|i| (i % 251) as u8).collect();
-            let conns: Vec<Connection> = a.2.lock().unwrap().values().map(|p| p.conn.clone()).collect();
+            let conns: Vec<Connection> =
+                a.2.lock()
+                    .unwrap()
+                    .values()
+                    .map(|p| p.conn.clone())
+                    .collect();
             let cancels: crate::xfer::CancelMap = Arc::new(Mutex::new(HashMap::new()));
             let test_name = format!("prueba_beta3_{}.bin", std::process::id());
             crate::xfer::spawn_send_bytes(
@@ -3443,16 +4018,28 @@ mod tests {
             let mut received_path = String::new();
             let deadline = Instant::now() + Duration::from_secs(10);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::ChatFile { name, path, mine: false, .. }) = b.7.recv_timeout(Duration::from_millis(100)) {
+                if let Ok(UiEvent::ChatFile {
+                    name,
+                    path,
+                    mine: false,
+                    ..
+                }) = b.7.recv_timeout(Duration::from_millis(100))
+                {
                     if name == test_name {
                         received_path = path;
                         break;
                     }
                 }
             }
-            assert!(!received_path.is_empty(), "B debe recibir el archivo con verificación BLAKE3");
+            assert!(
+                !received_path.is_empty(),
+                "B debe recibir el archivo con verificación BLAKE3"
+            );
             let got = std::fs::read(&received_path).expect("leer archivo recibido");
-            assert_eq!(got, payload, "contenido recibido debe coincidir byte a byte");
+            assert_eq!(
+                got, payload,
+                "contenido recibido debe coincidir byte a byte"
+            );
             let _ = std::fs::remove_file(&received_path);
         });
     }

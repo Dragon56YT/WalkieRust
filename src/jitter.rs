@@ -176,7 +176,11 @@ impl Jitter {
             self.stalled = false;
             self.gap_frames = 0;
             // Decodifica directo desde el slot sin copiar 256 B al stack en cada trama.
-            if self.decoder.decode(&self.slots[slot_idx].data[..len], FRAME, &mut tmp).is_ok() {
+            if self
+                .decoder
+                .decode(&self.slots[slot_idx].data[..len], FRAME, &mut tmp)
+                .is_ok()
+            {
                 decoded_ok = true;
             }
             self.slots[slot_idx].valid = false;
@@ -208,7 +212,9 @@ impl Jitter {
             let n1_idx = (next_plus_1 as usize) & SLOT_MASK;
             let used_fec = if self.slots[n1_idx].valid && self.slots[n1_idx].seq == next_plus_1 {
                 let len = self.slots[n1_idx].len;
-                self.decoder.decode_fec(&self.slots[n1_idx].data[..len], FRAME, &mut tmp).is_ok()
+                self.decoder
+                    .decode_fec(&self.slots[n1_idx].data[..len], FRAME, &mut tmp)
+                    .is_ok()
             } else {
                 false
             };
@@ -319,8 +325,16 @@ pub fn boost_thread() {
         }
         // "Pro Audio\0" en UTF-16 estático
         const PRO_AUDIO: [u16; 10] = [
-            b'P' as u16, b'r' as u16, b'o' as u16, b' ' as u16,
-            b'A' as u16, b'u' as u16, b'd' as u16, b'i' as u16, b'o' as u16, 0,
+            b'P' as u16,
+            b'r' as u16,
+            b'o' as u16,
+            b' ' as u16,
+            b'A' as u16,
+            b'u' as u16,
+            b'd' as u16,
+            b'i' as u16,
+            b'o' as u16,
+            0,
         ];
         let mut index = 0u32;
         unsafe { AvSetMmThreadCharacteristicsW(PRO_AUDIO.as_ptr(), &mut index) };
@@ -462,7 +476,10 @@ mod tests {
             let f = drain_frame(&mut j);
             energy += f.iter().map(|s| s * s).sum::<f32>();
         }
-        assert!(energy > 1.0, "la señal Opus decodificada debe tener energía");
+        assert!(
+            energy > 1.0,
+            "la señal Opus decodificada debe tener energía"
+        );
         assert_eq!(j.cuts, 0);
     }
 
@@ -550,5 +567,105 @@ mod tests {
         assert_eq!(soft_clip(-0.75), -0.75);
         assert!(soft_clip(5.0) <= 1.0 && soft_clip(5.0) > 0.99);
         assert!(soft_clip(-5.0) >= -1.0 && soft_clip(-5.0) < -0.99);
+    }
+
+    /// Estrés (bug-hunt beta7): tramas reales Opus llegando con reordenación,
+    /// duplicados y huecos aleatorios (PRNG determinista). Comprueba lo que
+    /// debe cumplir CUALQUIER implementación de jitter: sin pánicos, sin NaN,
+    /// sin retención final y sirviendo para una frase limpia después.
+    #[test]
+    fn jitter_estres_reorden_duplicados_y_huecos() {
+        let mut enc = OpusEncoder::new(RATE as i32, 1, Application::Voip).unwrap();
+        enc.bitrate_bps = 48_000;
+        enc.complexity = 5;
+        enc.use_inband_fec = true;
+        enc.packet_loss_perc = 10;
+        let mut phase = 0.0f32;
+        let mut seed = 0xDEAD_BEEFu32;
+        let mut rng = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+
+        let mut j = Jitter::new();
+        let total = 12_000u32;
+        let mut frames_oibles = 0u64; // tramas con algo de energía reproducidas
+                                      // "red" con reorden local: ventana de 8 paquetes desordenada
+        let mut window: Vec<(u32, Vec<u8>)> = Vec::new();
+        for seq in 0..total {
+            let mut pcm = [0.0f32; FRAME];
+            for s in pcm.iter_mut() {
+                *s = (phase * std::f32::consts::TAU).sin() * 0.3;
+                phase += 220.0 / RATE as f32;
+            }
+            let mut out = vec![0u8; MAX_OPUS_BYTES];
+            let n = enc.encode(&pcm, FRAME, &mut out).expect("encode");
+            out.truncate(n);
+            window.push((seq, out));
+            if window.len() == 8 {
+                // barajar la ventana y soltar con pérdida y duplicados
+                while !window.is_empty() {
+                    let idx = (rng() as usize) % window.len();
+                    let (s, pkt) = window.swap_remove(idx);
+                    if (rng() % 100) < 10 {
+                        continue; // 10 % de pérdida
+                    }
+                    j.push(s, &pkt);
+                    if (rng() % 100) < 5 {
+                        j.push(s, &pkt); // 5 % duplicado
+                    }
+                }
+            }
+            // el consumidor saca 2 tramas por cada 2 secuencia (ritmo 1:1)
+            if seq % 2 == 0 {
+                let mut energy = 0.0f32;
+                for _ in 0..2 {
+                    let f = j.pop();
+                    assert!(f.is_finite(), "nunca NaN/Inf bajo estrés");
+                    energy += f * f;
+                }
+                if energy > 0.0 {
+                    frames_oibles += 1;
+                }
+            }
+        }
+        // drenar: sin pánicos, sin NaN, y al final NADA retenido
+        let mut guard = 0u32;
+        loop {
+            let f = j.pop();
+            assert!(f.is_finite());
+            if j.buffered_frames_pub() == 0 {
+                break;
+            }
+            guard += 1;
+            assert!(guard < 100_000, "el drenado debe terminar (fuga de estado)");
+        }
+        assert_eq!(j.buffered_frames_pub(), 0, "al final nada retenido");
+        assert!(
+            frames_oibles > 3_000,
+            "con esta pérdida se sigue oyendo la mayoría ({frames_oibles})"
+        );
+        // y un jitter NUEVO SIGUE FUNCIONANDO para una frase limpia (3 tramas
+        // con seqs distintos: el búfer no arranca hasta cubrir 20 ms)
+        j = Jitter::new();
+        let mut phase2 = 0.0f32;
+        let mut got_energy = 0.0f32;
+        for seq2 in 0..3u32 {
+            let mut pcm = [0.0f32; FRAME];
+            for s in pcm.iter_mut() {
+                *s = (phase2 * std::f32::consts::TAU).sin() * 0.4;
+                phase2 += 440.0 / RATE as f32;
+            }
+            let mut out = vec![0u8; MAX_OPUS_BYTES];
+            let n = enc.encode(&pcm, FRAME, &mut out).unwrap();
+            j.push(seq2, &out[..n]);
+        }
+        for _ in 0..3 {
+            let f = (0..FRAME).map(|_| j.pop()).collect::<Vec<f32>>();
+            got_energy += f.iter().map(|s| s * s).sum::<f32>();
+        }
+        assert!(got_energy > 0.1, "una frase limpia se oye tras el estrés");
     }
 }

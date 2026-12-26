@@ -77,23 +77,56 @@ fn main() {
     // incluso con predeterminados).
     {
         let s = store.lock().unwrap();
-        engine.ctl.mode.store(s.settings.mic_mode, Ordering::Relaxed);
+        engine
+            .ctl
+            .mode
+            .store(s.settings.mic_mode, Ordering::Relaxed);
         engine.ctl.aec.store(s.settings.aec, Ordering::Relaxed);
-        engine.ctl.ns_level.store(s.settings.ns_level.min(3), Ordering::Relaxed);
+        engine
+            .ctl
+            .ns_level
+            .store(s.settings.ns_level.min(3), Ordering::Relaxed);
         set_f32(&engine.ctl.ns_mix, s.settings.ns_mix.clamp(0.0, 1.0));
         set_f32(&engine.ctl.mic_gain, s.settings.mic_gain.clamp(0.0, 2.0));
-        set_f32(&engine.ctl.master_vol, s.settings.master_vol.clamp(0.0, 2.0));
+        set_f32(
+            &engine.ctl.master_vol,
+            s.settings.master_vol.clamp(0.0, 2.0),
+        );
         engine.ctl.dnd.store(s.settings.dnd, Ordering::Relaxed);
-        engine.ctl.join_leave_sounds.store(s.settings.join_leave_sounds, Ordering::Relaxed);
-        engine.ctl.overlay_enabled.store(s.settings.overlay_enabled, Ordering::Relaxed);
-        engine.ctl.mute_notes_in_call.store(s.settings.mute_notes_in_call, Ordering::Relaxed);
-        engine.ctl.prevent_sleep.store(s.settings.prevent_sleep, Ordering::Relaxed);
+        engine
+            .ctl
+            .join_leave_sounds
+            .store(s.settings.join_leave_sounds, Ordering::Relaxed);
+        engine
+            .ctl
+            .overlay_enabled
+            .store(s.settings.overlay_enabled, Ordering::Relaxed);
+        engine
+            .ctl
+            .mute_notes_in_call
+            .store(s.settings.mute_notes_in_call, Ordering::Relaxed);
+        engine
+            .ctl
+            .prevent_sleep
+            .store(s.settings.prevent_sleep, Ordering::Relaxed);
         if s.settings.remember_mute {
-            engine.ctl.mic_muted.store(s.settings.last_mic_muted, Ordering::Relaxed);
+            engine
+                .ctl
+                .mic_muted
+                .store(s.settings.last_mic_muted, Ordering::Relaxed);
         }
-        engine.ctl.ptt_tail_ms.store(s.settings.ptt_tail_ms, Ordering::Relaxed);
-        engine.ctl.auto_level.store(s.settings.auto_level, Ordering::Relaxed);
-        set_f32(&engine.ctl.threshold, s.settings.threshold * s.settings.threshold * 0.25);
+        engine
+            .ctl
+            .ptt_tail_ms
+            .store(s.settings.ptt_tail_ms, Ordering::Relaxed);
+        engine
+            .ctl
+            .auto_level
+            .store(s.settings.auto_level, Ordering::Relaxed);
+        set_f32(
+            &engine.ctl.threshold,
+            s.settings.threshold * s.settings.threshold * 0.25,
+        );
         set_f32(&engine.ctl.sounds, s.settings.sounds);
         let (i, o) = (s.settings.input.clone(), s.settings.output.clone());
         drop(s);
@@ -109,7 +142,13 @@ fn main() {
     }
 
     // Atajos pasivos en Windows (no consumen ni roban la tecla al juego)
-    hotkeys::start(store.clone(), engine.ctl.clone(), snd.clone(), ui_tx.clone(), hot_rx);
+    hotkeys::start(
+        store.clone(),
+        engine.ctl.clone(),
+        snd.clone(),
+        ui_tx.clone(),
+        hot_rx,
+    );
 
     // Red + lógica en su propio hilo, con su runtime de Tokio ligero (1 worker basta para señalización).
     {
@@ -154,7 +193,9 @@ fn main() {
                                 }
                             }
                             Err(e) => {
-                                let msg = format!("red: no se pudo conectar ({e:#}); prueba en red local");
+                                let msg = format!(
+                                    "red: no se pudo conectar ({e:#}); prueba en red local"
+                                );
                                 log::error(&msg);
                                 let _ = ui_tx.send(UiEvent::Note(msg, false));
                             }

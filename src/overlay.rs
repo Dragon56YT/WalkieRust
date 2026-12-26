@@ -17,23 +17,37 @@ pub struct OverlayState {
 /// Configuración del overlay (Beta 6 QoL). Se guarda en `amigos.json`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OverlayCfg {
-    pub corner: u8,     // 0 sup-izq, 1 sup-der, 2 inf-izq, 3 inf-der
-    pub alpha: u8,      // 0..255 (opacidad de la ventanita)
-    pub scale: u8,      // 0 pequeño, 1 normal, 2 grande
-    pub monitor: u8,    // 0 primario, 1 secundario (si existe; si no, primario)
+    pub corner: u8,  // 0 sup-izq, 1 sup-der, 2 inf-izq, 3 inf-der
+    pub alpha: u8,   // 0..255 (opacidad de la ventanita)
+    pub scale: u8,   // 0 pequeño, 1 normal, 2 grande
+    pub monitor: u8, // 0 primario, 1 secundario (si existe; si no, primario)
     pub show_ping: bool,
     pub show_names: bool,
 }
 
 impl Default for OverlayCfg {
     fn default() -> Self {
-        Self { corner: 0, alpha: 232, scale: 1, monitor: 0, show_ping: true, show_names: true }
+        Self {
+            corner: 0,
+            alpha: 232,
+            scale: 1,
+            monitor: 0,
+            show_ping: true,
+            show_names: true,
+        }
     }
 }
 
 impl OverlayCfg {
     /// Se construye desde los ajustes guardados (`Stored.ov_*`).
-    pub fn from_settings(corner: u8, alpha: u8, scale: u8, monitor: u8, ping: bool, names: bool) -> Self {
+    pub fn from_settings(
+        corner: u8,
+        alpha: u8,
+        scale: u8,
+        monitor: u8,
+        ping: bool,
+        names: bool,
+    ) -> Self {
         Self {
             corner: corner.min(3),
             alpha: alpha.clamp(40, 255),
@@ -71,64 +85,13 @@ pub fn overlay_size(scale: u8, n_rows: usize) -> (i32, i32, i32) {
 pub fn overlay_position(mon: (i32, i32, i32, i32), corner: u8, w: i32, h: i32) -> (i32, i32) {
     let m = 16i32;
     let (mx, my, mw, mh) = mon;
-    let x = if corner == 1 || corner == 3 { mx + mw - w - m } else { mx + m };
+    let x = if corner == 1 || corner == 3 {
+        mx + mw - w - m
+    } else {
+        mx + m
+    };
     let y = if corner >= 2 { my + mh - h - m } else { my + m };
     (x, y)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn overlay_size_scales_rows_and_caps_height() {
-        // normal: 224 de ancho, fila 22, con 3 filas ≈ 106 de alto
-        let (w, h, row) = overlay_size(1, 3);
-        assert_eq!(w, 224);
-        assert_eq!(row, 22);
-        assert_eq!(h, 32 + 3 * 22 + 8);
-        // pequeño y grande escalan ancho y fila
-        let (w0, _, row0) = overlay_size(0, 1);
-        let (w2, _, row2) = overlay_size(2, 1);
-        assert!(w0 < w && w < w2, "{w0} < {w} < {w2}");
-        assert!(row0 < row && row < row2);
-        // con 0 filas cuenta 1 (mínimo razonable) y el alto se tope a 240
-        let (_, h_max, _) = overlay_size(1, 40);
-        assert_eq!(h_max, 240);
-    }
-
-    #[test]
-    fn overlay_position_respects_corner() {
-        let mon = (0, 0, 1920, 1080);
-        let w = 224;
-        let h = 106;
-        // sup-izq
-        assert_eq!(overlay_position(mon, 0, w, h), (16, 16));
-        // sup-der: pegado a la derecha
-        let (x, y) = overlay_position(mon, 1, w, h);
-        assert_eq!((x, y), (1920 - w - 16, 16));
-        // inf-izq
-        let (x, y) = overlay_position(mon, 2, w, h);
-        assert_eq!((x, y), (16, 1080 - h - 16));
-        // inf-der
-        let (x, y) = overlay_position(mon, 3, w, h);
-        assert_eq!((x, y), (1920 - w - 16, 1080 - h - 16));
-        // con monitor desplazado (secundario a la derecha del primario)
-        let mon2 = (1920, 0, 1280, 720);
-        let (x, y) = overlay_position(mon2, 3, w, h);
-        assert_eq!((x, y), (1920 + 1280 - w - 16, 720 - h - 16));
-    }
-
-    #[test]
-    fn overlay_cfg_from_settings_clamps() {
-        let c = OverlayCfg::from_settings(9, 10, 9, 5, false, true);
-        assert_eq!(c.corner, 3);
-        assert_eq!(c.alpha, 40, "la opacidad mínima es 40");
-        assert_eq!(c.scale, 2);
-        assert_eq!(c.monitor, 1);
-        assert!(!c.show_ping);
-        assert!(c.show_names);
-    }
 }
 
 #[cfg(windows)]
@@ -207,6 +170,61 @@ pub fn set_cfg(cfg: OverlayCfg) {
     #[cfg(not(windows))]
     {
         let _ = cfg;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_size_scales_rows_and_caps_height() {
+        // normal: 224 de ancho, fila 22, con 3 filas ≈ 106 de alto
+        let (w, h, row) = overlay_size(1, 3);
+        assert_eq!(w, 224);
+        assert_eq!(row, 22);
+        assert_eq!(h, 32 + 3 * 22 + 8);
+        // pequeño y grande escalan ancho y fila
+        let (w0, _, row0) = overlay_size(0, 1);
+        let (w2, _, row2) = overlay_size(2, 1);
+        assert!(w0 < w && w < w2, "{w0} < {w} < {w2}");
+        assert!(row0 < row && row < row2);
+        // con 0 filas cuenta 1 (mínimo razonable) y el alto se tope a 240
+        let (_, h_max, _) = overlay_size(1, 40);
+        assert_eq!(h_max, 240);
+    }
+
+    #[test]
+    fn overlay_position_respects_corner() {
+        let mon = (0, 0, 1920, 1080);
+        let w = 224;
+        let h = 106;
+        // sup-izq
+        assert_eq!(overlay_position(mon, 0, w, h), (16, 16));
+        // sup-der: pegado a la derecha
+        let (x, y) = overlay_position(mon, 1, w, h);
+        assert_eq!((x, y), (1920 - w - 16, 16));
+        // inf-izq
+        let (x, y) = overlay_position(mon, 2, w, h);
+        assert_eq!((x, y), (16, 1080 - h - 16));
+        // inf-der
+        let (x, y) = overlay_position(mon, 3, w, h);
+        assert_eq!((x, y), (1920 - w - 16, 1080 - h - 16));
+        // con monitor desplazado (secundario a la derecha del primario)
+        let mon2 = (1920, 0, 1280, 720);
+        let (x, y) = overlay_position(mon2, 3, w, h);
+        assert_eq!((x, y), (1920 + 1280 - w - 16, 720 - h - 16));
+    }
+
+    #[test]
+    fn overlay_cfg_from_settings_clamps() {
+        let c = OverlayCfg::from_settings(9, 10, 9, 5, false, true);
+        assert_eq!(c.corner, 3);
+        assert_eq!(c.alpha, 40, "la opacidad mínima es 40");
+        assert_eq!(c.scale, 2);
+        assert_eq!(c.monitor, 1);
+        assert!(!c.show_ping);
+        assert!(c.show_names);
     }
 }
 
@@ -305,23 +323,45 @@ mod win {
     extern "system" {
         fn RegisterClassW(wc: *const WndClassW) -> u16;
         fn CreateWindowExW(
-            ex_style: u32, cls: *const u16, title: *const u16, style: u32,
-            x: i32, y: i32, w: i32, h: i32, parent: isize, menu: isize,
-            inst: isize, param: *mut c_void,
+            ex_style: u32,
+            cls: *const u16,
+            title: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            w: i32,
+            h: i32,
+            parent: isize,
+            menu: isize,
+            inst: isize,
+            param: *mut c_void,
         ) -> isize;
         fn DefWindowProcW(hwnd: isize, msg: u32, w: usize, l: isize) -> isize;
         fn PeekMessageW(msg: *mut Msg, hwnd: isize, min: u32, max: u32, remove: u32) -> i32;
         fn TranslateMessage(msg: *const Msg) -> i32;
         fn DispatchMessageW(msg: *const Msg) -> isize;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
-        fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        fn SetWindowPos(
+            hwnd: isize,
+            after: isize,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
         fn SetLayeredWindowAttributes(hwnd: isize, key: u32, alpha: u8, flags: u32) -> i32;
         fn InvalidateRect(hwnd: isize, rect: *const Rect, erase: i32) -> i32;
         fn BeginPaint(hwnd: isize, ps: *mut PaintStruct) -> isize;
         fn EndPaint(hwnd: isize, ps: *const PaintStruct) -> i32;
         fn DrawTextW(hdc: isize, text: *const u16, count: i32, rect: *mut Rect, fmt: u32) -> i32;
         fn SystemParametersInfoW(action: u32, param: u32, pv: *mut c_void, winini: u32) -> i32;
-        fn EnumDisplayMonitors(hdc: isize, clip: *const Rect, cb: extern "system" fn(isize, isize, *mut Rect, isize) -> i32, lparam: isize) -> i32;
+        fn EnumDisplayMonitors(
+            hdc: isize,
+            clip: *const Rect,
+            cb: extern "system" fn(isize, isize, *mut Rect, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
         fn GetMonitorInfoW(hmonitor: isize, lpmi: *mut MonitorInfoW) -> i32;
     }
 
@@ -336,9 +376,20 @@ mod win {
         fn SetBkMode(hdc: isize, mode: i32) -> i32;
         fn SetTextColor(hdc: isize, color: u32) -> u32;
         fn CreateFontW(
-            h: i32, w: i32, esc: i32, ori: i32, weight: i32,
-            italic: u32, underline: u32, strike: u32, charset: u32,
-            out_prec: u32, clip_prec: u32, quality: u32, pitch: u32, face: *const u16,
+            h: i32,
+            w: i32,
+            esc: i32,
+            ori: i32,
+            weight: i32,
+            italic: u32,
+            underline: u32,
+            strike: u32,
+            charset: u32,
+            out_prec: u32,
+            clip_prec: u32,
+            quality: u32,
+            pitch: u32,
+            face: *const u16,
         ) -> isize;
     }
 
@@ -357,9 +408,19 @@ mod win {
     /// Área de trabajo del monitor elegido: primario (con `SystemParametersInfoW`)
     /// o el primero que NO sea el primario si piden el secundario.
     fn monitor_work_area(monitor: u8) -> (i32, i32, i32, i32) {
-        let mut primary = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        let mut primary = Rect {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
         unsafe {
-            SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut primary as *mut Rect as *mut c_void, 0);
+            SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                &mut primary as *mut Rect as *mut c_void,
+                0,
+            );
         }
         if monitor != 1 {
             return (primary.left, primary.top, primary.right, primary.bottom);
@@ -412,7 +473,12 @@ mod win {
                     let mut ps = PaintStruct {
                         hdc: 0,
                         f_erase: 0,
-                        rc_paint: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                        rc_paint: Rect {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        },
                         f_restore: 0,
                         f_inc_update: 0,
                         rgb_reserved: [0; 32],
@@ -422,7 +488,8 @@ mod win {
                         let f = overlay_scale_f(cfg.scale);
                         let w = (224.0 * f).round() as i32;
                         let row = (22.0 * f).round() as i32;
-                        let h = (32.0 + st.rows.len().max(1) as f32 * row as f32 + 8.0).round() as i32;
+                        let h =
+                            (32.0 + st.rows.len().max(1) as f32 * row as f32 + 8.0).round() as i32;
                         // Paleta CABINA: obsidiana cálida #141210, borde #352E24, ámbar #FFB03A
                         let bg = unsafe { CreateSolidBrush(rgb(0x14, 0x12, 0x10)) };
                         let pen = unsafe { CreatePen(PS_SOLID, 1, rgb(0x35, 0x2E, 0x24)) };
@@ -435,7 +502,22 @@ mod win {
                         let font_h = (-12.0 * f).round() as i32;
                         let face = utf16z("Segoe UI");
                         let font = unsafe {
-                            CreateFontW(font_h, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, face.as_ptr())
+                            CreateFontW(
+                                font_h,
+                                0,
+                                0,
+                                0,
+                                FW_BOLD,
+                                0,
+                                0,
+                                0,
+                                DEFAULT_CHARSET,
+                                0,
+                                0,
+                                CLEARTYPE_QUALITY,
+                                0,
+                                face.as_ptr(),
+                            )
                         };
                         let old_f = unsafe { SelectObject(hdc, font) };
 
@@ -458,16 +540,36 @@ mod win {
                         let hdr_u = utf16(status);
                         if !hdr_u.is_empty() {
                             let hdr_w = (w * 62 / 100) - 16;
-                            let mut r_hdr = Rect { left: 10, top: 7, right: 10 + hdr_w, bottom: 26 };
-                            unsafe { DrawTextW(hdc, hdr_u.as_ptr(), hdr_u.len() as i32, &mut r_hdr, 0) };
+                            let mut r_hdr = Rect {
+                                left: 10,
+                                top: 7,
+                                right: 10 + hdr_w,
+                                bottom: 26,
+                            };
+                            unsafe {
+                                DrawTextW(hdc, hdr_u.as_ptr(), hdr_u.len() as i32, &mut r_hdr, 0)
+                            };
                         }
 
                         if cfg.show_ping {
                             unsafe { SetTextColor(hdc, rgb(0x45, 0xE0, 0x7F)) };
                             let ping_u = utf16(&st.ping_txt);
                             if !ping_u.is_empty() {
-                                let mut r_ping = Rect { left: w - 84, top: 7, right: w - 10, bottom: 26 };
-                                unsafe { DrawTextW(hdc, ping_u.as_ptr(), ping_u.len() as i32, &mut r_ping, 2) }; // DT_RIGHT
+                                let mut r_ping = Rect {
+                                    left: w - 84,
+                                    top: 7,
+                                    right: w - 10,
+                                    bottom: 26,
+                                };
+                                unsafe {
+                                    DrawTextW(
+                                        hdc,
+                                        ping_u.as_ptr(),
+                                        ping_u.len() as i32,
+                                        &mut r_ping,
+                                        2,
+                                    )
+                                }; // DT_RIGHT
                             }
                         }
 
@@ -485,13 +587,24 @@ mod win {
                                     Ellipse(hdc, 11, y + 5, 11 + dot_d, y + 5 + dot_d);
                                     SetTextColor(
                                         hdc,
-                                        if *speaking { rgb(0xF4, 0xEE, 0xE2) } else { rgb(0x9A, 0x8A, 0x70) },
+                                        if *speaking {
+                                            rgb(0xF4, 0xEE, 0xE2)
+                                        } else {
+                                            rgb(0x9A, 0x8A, 0x70)
+                                        },
                                     );
                                 }
                                 let nu = utf16(name);
                                 if !nu.is_empty() {
-                                    let mut rn = Rect { left: 26, top: y, right: w - 12, bottom: y + row };
-                                    unsafe { DrawTextW(hdc, nu.as_ptr(), nu.len() as i32, &mut rn, 0) };
+                                    let mut rn = Rect {
+                                        left: 26,
+                                        top: y,
+                                        right: w - 12,
+                                        bottom: y + row,
+                                    };
+                                    unsafe {
+                                        DrawTextW(hdc, nu.as_ptr(), nu.len() as i32, &mut rn, 0)
+                                    };
                                 }
                                 y += row;
                             }
@@ -505,7 +618,12 @@ mod win {
                             };
                             unsafe { SetTextColor(hdc, rgb(0xF4, 0xEE, 0xE2)) };
                             let tu = utf16(&txt);
-                            let mut rn = Rect { left: 26, top: y, right: w - 12, bottom: y + row };
+                            let mut rn = Rect {
+                                left: 26,
+                                top: y,
+                                right: w - 12,
+                                bottom: y + row,
+                            };
                             unsafe { DrawTextW(hdc, tu.as_ptr(), tu.len() as i32, &mut rn, 0) };
                         }
                         unsafe {
@@ -549,7 +667,11 @@ mod win {
         let (x0, y0) = overlay_position(mon0, 0, w0, h0);
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT
+                    | WS_EX_TOPMOST
+                    | WS_EX_TOOLWINDOW
+                    | WS_EX_NOACTIVATE,
                 cls.as_ptr(),
                 cls.as_ptr(),
                 WS_POPUP,
@@ -570,7 +692,12 @@ mod win {
 
         let mut shown = false;
         let mut msg = Msg {
-            hwnd: 0, message: 0, w_param: 0, l_param: 0, time: 0, pt: Point { x: 0, y: 0 },
+            hwnd: 0,
+            message: 0,
+            w_param: 0,
+            l_param: 0,
+            time: 0,
+            pt: Point { x: 0, y: 0 },
         };
         let mut last = (OverlayState::default(), OverlayCfg::default());
         loop {
@@ -583,7 +710,10 @@ mod win {
             let cur = {
                 let g = shared.state.lock().unwrap();
                 if *g == last {
-                    let (g2, _) = shared.cv.wait_timeout(g, Duration::from_millis(250)).unwrap();
+                    let (g2, _) = shared
+                        .cv
+                        .wait_timeout(g, Duration::from_millis(250))
+                        .unwrap();
                     g2.clone()
                 } else {
                     g.clone()

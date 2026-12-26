@@ -54,14 +54,12 @@ pub fn format_size(bytes: u64) -> String {
 
 /// Sanitiza nombres recibidos de red: bloquea path traversal y nombres reservados de Windows.
 pub fn sanitize_filename(raw: &str) -> String {
-    let base = raw
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("archivo")
-        .trim();
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("archivo").trim();
     let mut clean: String = base
         .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
         .collect();
     while clean.ends_with('.') || clean.ends_with(' ') {
         clean.pop();
@@ -69,25 +67,31 @@ pub fn sanitize_filename(raw: &str) -> String {
     if clean.is_empty() || clean == "." || clean == ".." {
         clean = "archivo".into();
     }
-    let stem_upper = clean
-        .split('.')
-        .next()
-        .unwrap_or("")
-        .to_ascii_uppercase();
+    let stem_upper = clean.split('.').next().unwrap_or("").to_ascii_uppercase();
     const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ];
     if RESERVED.contains(&stem_upper.as_str()) {
         clean = format!("_{clean}");
     }
     if clean.chars().count() > 100 {
-        let ext = Path::new(&clean)
+        // Extensión recortada POR CARACTERES: recortarla por bytes (`&e[..10]`)
+        // podía partir un carácter UTF-8 y provocar un pánico con un nombre
+        // remoto specially crafted (bug-hunt beta7, C-1).
+        let ext: String = Path::new(&clean)
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| format!(".{}", &e[..e.len().min(10)]))
+            .map(|e| e.chars().take(10).collect::<String>())
+            .map(|e| {
+                if e.is_empty() {
+                    String::new()
+                } else {
+                    format!(".{e}")
+                }
+            })
             .unwrap_or_default();
-        let keep = 100usize.saturating_sub(ext.len());
+        let keep = 100usize.saturating_sub(ext.chars().count());
         let stem: String = clean.chars().take(keep).collect();
         clean = format!("{stem}{ext}");
     }
@@ -124,7 +128,10 @@ pub fn is_image_name(name: &str) -> bool {
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
-    matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp")
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
+    )
 }
 
 /// Codifica una imagen RGBA del portapapeles a PNG en memoria (0 dependencias nuevas).
@@ -195,7 +202,12 @@ pub fn spawn_send_file(
                     .and_then(|n| n.to_str())
                     .unwrap_or("archivo"),
             );
-            let kind = if is_image_name(&name) { "image" } else { "file" }.to_string();
+            let kind = if is_image_name(&name) {
+                "image"
+            } else {
+                "file"
+            }
+            .to_string();
             let path_hash = path.clone();
             let (_, hex) = tokio::task::spawn_blocking(move || hash_file_blake3(&path_hash))
                 .await
@@ -240,7 +252,8 @@ pub fn spawn_send_file(
                 anyhow::bail!("no se pudo abrir canal de envío");
             }
             // Lector en streaming de 32 KB en hilo bloqueante con canal acotado (máx. 64 KB en RAM).
-            let (chunk_tx, mut chunk_rx) = tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(2);
+            let (chunk_tx, mut chunk_rx) =
+                tokio::sync::mpsc::channel::<std::io::Result<Vec<u8>>>(2);
             let read_path = path.clone();
             let cancel_r = cancel.clone();
             tokio::task::spawn_blocking(move || {
@@ -278,8 +291,18 @@ pub fn spawn_send_file(
                     anyhow::bail!("envío cancelado");
                 }
                 let chunk = res_chunk?;
-                for s in &mut streams {
-                    let _ = s.write_all(&chunk).await;
+                // Un stream roto se aparta: si se ignoraba, el remitente cantaba
+                // éxito con un destinatario a medias (bug-hunt beta7, M-3).
+                let mut i = 0;
+                while i < streams.len() {
+                    if streams[i].write_all(&chunk).await.is_err() {
+                        streams.swap_remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+                if streams.is_empty() {
+                    anyhow::bail!("conexión de envío perdida");
                 }
                 sent += chunk.len() as u64;
                 if sent - last_report >= 64 * 1024 || sent == size {
@@ -403,8 +426,23 @@ pub fn spawn_send_bytes(
                 cancels.lock().unwrap().remove(&xid);
                 return;
             }
-            for s in &mut streams {
-                let _ = s.write_all(chunk).await;
+            // Igual que en archivos: apartar streams rotos y fallar si no
+            // queda ninguno (bug-hunt beta7, M-3).
+            let mut i = 0;
+            while i < streams.len() {
+                if streams[i].write_all(chunk).await.is_err() {
+                    streams.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+            }
+            if streams.is_empty() {
+                cancels.lock().unwrap().remove(&xid);
+                let _ = ui.send(UiEvent::Note(
+                    "No se pudo enviar la imagen (conexión perdida).".into(),
+                    false,
+                ));
+                return;
             }
             sent += chunk.len() as u64;
             let _ = ui.send(UiEvent::Transfer {
@@ -484,11 +522,18 @@ pub fn spawn_recv_file(
         }
         let safe_name = sanitize_filename(&hdr.name);
         if std::fs::create_dir_all(&dest_dir).is_err() {
-            let _ = ui.send(UiEvent::Note("No pude crear la carpeta de descargas.".into(), false));
+            let _ = ui.send(UiEvent::Note(
+                "No pude crear la carpeta de descargas.".into(),
+                false,
+            ));
             return;
         }
         let final_path = unique_dest_path(&dest_dir, &safe_name);
-        let part_path = final_path.with_extension("wrpart");
+        // Sufijo añadido (NO sustitución de extensión): "foto.png" ->
+        // "foto.png.wrpart". Antes, `with_extension("wrpart")` hacía que
+        // "foto.png" y "foto.jpg" simultáneos compartieran el mismo temporal
+        // y se corrompieran entre sí (bug-hunt beta7, A-3).
+        let part_path = PathBuf::from(format!("{}.wrpart", final_path.display()));
         let xid = next_id();
         let cancel = register_cancel(&cancels, xid);
 
@@ -575,7 +620,10 @@ pub fn spawn_recv_file(
                 failed: true,
                 incoming: true,
             });
-            let _ = ui.send(UiEvent::Note(format!("Error recibiendo archivo: {e}"), false));
+            let _ = ui.send(UiEvent::Note(
+                format!("Error recibiendo archivo: {e}"),
+                false,
+            ));
         }
     });
 }
@@ -618,9 +666,10 @@ pub fn pick_file_dialog() -> Option<PathBuf> {
     const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
 
     let mut file_buf = vec![0u16; 1024];
-    let filter: Vec<u16> = "Todos los archivos\0*.*\0Imágenes\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0"
-        .encode_utf16()
-        .collect();
+    let filter: Vec<u16> =
+        "Todos los archivos\0*.*\0Imágenes\0*.png;*.jpg;*.jpeg;*.gif;*.webp;*.bmp\0\0"
+            .encode_utf16()
+            .collect();
     let title: Vec<u16> = "Enviar archivo o imagen · WalkieRust\0"
         .encode_utf16()
         .collect();
@@ -651,7 +700,10 @@ pub fn pick_file_dialog() -> Option<PathBuf> {
     };
     let ok = unsafe { GetOpenFileNameW(&mut ofn) };
     if ok != 0 {
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
         let s = String::from_utf16_lossy(&file_buf[..len]);
         if !s.is_empty() {
             return Some(PathBuf::from(s));
@@ -689,9 +741,53 @@ mod tests {
 
     #[test]
     fn encode_rgba_png_produces_valid_png_signature() {
-        let rgba = vec![255u8, 122, 26, 255, 0, 0, 0, 255, 255, 255, 255, 255, 10, 20, 30, 255];
+        let rgba = vec![
+            255u8, 122, 26, 255, 0, 0, 0, 255, 255, 255, 255, 255, 10, 20, 30, 255,
+        ];
         let png_bytes = encode_rgba_to_png(2, 2, &rgba).expect("png encode");
         assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn sanitize_multibyte_long_name_no_panic_and_caps_chars() {
+        // Regresión C-1 (bug-hunt beta7): una extensión de >10 bytes UTF-8 y un
+        // nombre de >100 caracteres. El código viejo recortaba por BYTES y un
+        // `&e[..10]` a mitad de carácter podía poner en pánico al receptor.
+        let long_stem: String = "a".repeat(120);
+        let s = sanitize_filename(&format!(
+            "{long_stem}.tar.\u{00fc}n\u{00ef}c\u{00f6}d\u{00e9}"
+        ));
+        assert!(s.chars().count() <= 101, "se recorta a ~100 caracteres");
+        // conserva la extensión final (multibyte) íntegra y sin partir
+        assert!(s.ends_with(".\u{00fc}n\u{00ef}c\u{00f6}d\u{00e9}"));
+        // otro caso extremo: extensión toda de caracteres multibyte (>10 bytes)
+        // → se recorta a 10 CARACTERES (antes: pánico por corte de byte)
+        let s2 = sanitize_filename(&format!("{long_stem}.{}x\u{00e9}", "\u{00e9}".repeat(20)));
+        assert!(s2.chars().count() <= 101);
+        assert!(s2.ends_with(
+            ".\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}"
+        ));
+        // y sin extensión no cambia nada
+        let s3 = sanitize_filename(&long_stem);
+        assert_eq!(s3.chars().count(), 100);
+    }
+
+    #[test]
+    fn part_paths_differ_for_same_stem_different_ext() {
+        // Regresión A-3 (bug-hunt beta7): dos recibidos simultáneos con el
+        // mismo nombre base y distinta extensión no deben compartir el .wrpart.
+        let dir = std::env::temp_dir().join(format!("walkierust_xfer_part_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_dest_path(&dir, "foto.png");
+        let p2 = unique_dest_path(&dir, "foto.jpg");
+        // el esquema nuevo añade sufijo: jamás colisiona entre extensiones
+        let n1 = PathBuf::from(format!("{}.wrpart", p1.display()));
+        let n2 = PathBuf::from(format!("{}.wrpart", p2.display()));
+        assert_ne!(n1, n2);
+        // el viejo esquema SÍ colisionaba (evidencia de la regresión)
+        assert_eq!(p1.with_extension("wrpart"), p2.with_extension("wrpart"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

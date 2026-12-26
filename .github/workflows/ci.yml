@@ -1,0 +1,58 @@
+name: ci
+
+# CI de calidad: compila y prueba en Windows en cada push/PR.
+# NO publica nada (la publicación manual vive en release.yml).
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Formato (cargo fmt --check)
+        run: |
+          rustup component add rustfmt
+          cargo fmt --check
+
+      # Informativo (sin -D warnings): la mitad Windows-solo del código no se
+      # puede lintear desde un equipo Linux de desarrollo.
+      - name: Clippy
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --locked
+
+      # Los E2E usan la red real de iroh; --test-threads=2 es el ajuste
+      # verificado (PROGRESO.md). En CI deben pasar: bloquean la compilación.
+      - name: Ejecutar pruebas automáticas
+        run: cargo test --locked -- --test-threads=2
+
+      - name: Compilar versión release
+        run: cargo build --release --locked
+
+      - name: Preparar ejecutable con versión
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $ver = $Matches[1] } else { $ver = "dev" }
+          $out = "dist/WalkieRust-v$ver.exe"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/WalkieRust.exe $out
+          Write-Output "EXE_PATH=$out" >> $env:GITHUB_ENV
+          Write-Output "EXE_VER=$ver" >> $env:GITHUB_ENV
+
+      - name: Subir artefacto
+        uses: actions/upload-artifact@v4
+        with:
+          name: WalkieRust-${{ env.EXE_VER }}-ci
+          path: ${{ env.EXE_PATH }}

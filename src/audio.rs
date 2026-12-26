@@ -36,8 +36,12 @@ const AEC_REF_CAP: usize = 1 << 13; // 32 KB referencia AEC3 (~170 ms)
 const OUT_HIGH: usize = 480; // mantener <= 10 ms de mezcla por delante (ultra-baja latencia)
 
 /// Paquete fijo de voz sin reserva en heap.
+#[allow(clippy::large_enum_variant)] // deliberado: búfer inline fijo, 0 allocs por trama en el camino de voz
 pub enum AudioPkt {
-    Frame { buf: [u8; AUDIO_PACKET_MAX], len: usize },
+    Frame {
+        buf: [u8; AUDIO_PACKET_MAX],
+        len: usize,
+    },
     End([u8; AUDIO_END_BYTES]),
 }
 
@@ -60,32 +64,32 @@ pub struct Ctl {
     pub test: AtomicBool,
     pub in_call: AtomicBool,
     pub ringing: AtomicBool,
-    pub aec: AtomicBool,        // cancelación de eco (altavoces)
-    pub ns_level: AtomicU8,     // supresión de ruido: 0=off, 1=suave, 2=media, 3=alta
-    pub ns_mix: AtomicU32,      // bits de f32: mezcla wet/dry 0..1
-    pub mic_gain: AtomicU32,    // bits de f32: ganancia de micro 0..2
-    pub master_vol: AtomicU32,  // bits de f32: volumen general de la llamada 0..2
-    pub dnd: AtomicBool,        // modo "No molestar"
+    pub aec: AtomicBool,       // cancelación de eco (altavoces)
+    pub ns_level: AtomicU8,    // supresión de ruido: 0=off, 1=suave, 2=media, 3=alta
+    pub ns_mix: AtomicU32,     // bits de f32: mezcla wet/dry 0..1
+    pub mic_gain: AtomicU32,   // bits de f32: ganancia de micro 0..2
+    pub master_vol: AtomicU32, // bits de f32: volumen general de la llamada 0..2
+    pub dnd: AtomicBool,       // modo "No molestar"
     pub join_leave_sounds: AtomicBool,
     pub overlay_enabled: AtomicBool,
     pub mute_notes_in_call: AtomicBool,
     pub prevent_sleep: AtomicBool, // evitar suspensión de Windows durante llamada
-    pub tone_seq: AtomicU32,    // contador de tono de prueba de salida
-    pub ptt_tail_ms: AtomicU16, // cola al soltar PTT (0..400 ms)
-    pub test_loss_pct: AtomicU8, // 0, 5 o 15 % pérdida simulada en prueba de micro
+    pub tone_seq: AtomicU32,       // contador de tono de prueba de salida
+    pub ptt_tail_ms: AtomicU16,    // cola al soltar PTT (0..400 ms)
+    pub test_loss_pct: AtomicU8,   // 0, 5 o 15 % pérdida simulada en prueba de micro
     pub mode: AtomicU8,
-    pub threshold: AtomicU32, // bits de f32: amplitud
-    pub sounds: AtomicU32,    // bits de f32: 0..1
-    pub in_rate: AtomicU32,   // frecuencia real del dispositivo de entrada
-    pub out_rate: AtomicU32,  // frecuencia real del dispositivo de salida
-    pub tx_frames: AtomicU32, // tramas Opus enviadas (para comprobar "te reciben")
-    pub tx_net_ok: AtomicU32, // TEMP-TEST: datagramas enviados OK
-    pub tx_net_err: AtomicU32, // TEMP-TEST: datagramas fallidos al enviar
-    pub rx_audio_bad: AtomicU32, // TEMP-TEST: datagramas AUDIO malformados
-    pub ring_in_drops: AtomicU32, // TEMP-TEST: muestras descartadas en captura
+    pub threshold: AtomicU32,          // bits de f32: amplitud
+    pub sounds: AtomicU32,             // bits de f32: 0..1
+    pub in_rate: AtomicU32,            // frecuencia real del dispositivo de entrada
+    pub out_rate: AtomicU32,           // frecuencia real del dispositivo de salida
+    pub tx_frames: AtomicU32,          // tramas Opus enviadas (para comprobar "te reciben")
+    pub tx_net_ok: AtomicU32,          // TEMP-TEST: datagramas enviados OK
+    pub tx_net_err: AtomicU32,         // TEMP-TEST: datagramas fallidos al enviar
+    pub rx_audio_bad: AtomicU32,       // TEMP-TEST: datagramas AUDIO malformados
+    pub ring_in_drops: AtomicU32,      // TEMP-TEST: muestras descartadas en captura
     pub ring_out_underruns: AtomicU32, // TEMP-TEST: muestras vacías en callback salida
-    pub opus_enc_us: AtomicU32, // TEMP-TEST: coste codificación Opus (µs)
-    pub aec_us: AtomicU32,      // TEMP-TEST: coste AEC3 (µs)
+    pub opus_enc_us: AtomicU32,        // TEMP-TEST: coste codificación Opus (µs)
+    pub aec_us: AtomicU32,             // TEMP-TEST: coste AEC3 (µs)
     pub rebuild_in: AtomicBool,
     pub rebuild_out: AtomicBool,
     wake: (Mutex<bool>, Condvar),
@@ -561,7 +565,9 @@ fn build_input(e: &Arc<Engine>) -> Result<(SendStream, String)> {
                     && r.max_sample_rate().0 >= RATE as u32
             }) {
                 let target_buf = match r.buffer_size() {
-                    cpal::SupportedBufferSize::Range { min, max } => (*min).max(240).min(480).min(*max),
+                    cpal::SupportedBufferSize::Range { min, max } => {
+                        (*min).clamp(240, 480).min(*max)
+                    }
                     cpal::SupportedBufferSize::Unknown => 480,
                 };
                 c.sample_rate = cpal::SampleRate(RATE as u32);
@@ -582,18 +588,30 @@ fn build_input(e: &Arc<Engine>) -> Result<(SendStream, String)> {
     let try_open = |cfg: &cpal::StreamConfig| -> Result<cpal::Stream> {
         let st = sender_t.clone();
         match fmt {
-            SampleFormat::F32 => make_in_stream::<f32>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st),
-            SampleFormat::I16 => make_in_stream::<i16>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st),
-            SampleFormat::U16 => make_in_stream::<u16>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st),
-            SampleFormat::I32 => make_in_stream::<i32>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st),
-            SampleFormat::F64 => make_in_stream::<f64>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st),
+            SampleFormat::F32 => {
+                make_in_stream::<f32>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st)
+            }
+            SampleFormat::I16 => {
+                make_in_stream::<i16>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st)
+            }
+            SampleFormat::U16 => {
+                make_in_stream::<u16>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st)
+            }
+            SampleFormat::I32 => {
+                make_in_stream::<i32>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st)
+            }
+            SampleFormat::F64 => {
+                make_in_stream::<f64>(&mic, cfg, channels, e.ring_in.clone(), e.ctl.clone(), st)
+            }
             other => bail!("formato de micrófono no soportado ({other:?})"),
         }
     };
     let (stream, used_rate) = match try_open(&low_config) {
         Ok(s) => (s, effective_rate),
         Err(err) => {
-            log::warn(&format!("audio: micro baja latencia falló ({err:#}), usando default"));
+            log::warn(&format!(
+                "audio: micro baja latencia falló ({err:#}), usando default"
+            ));
             (try_open(&default_config)?, rate)
         }
     };
@@ -676,7 +694,9 @@ fn build_output(e: &Arc<Engine>) -> Result<(SendStream, String)> {
                     && r.max_sample_rate().0 >= RATE as u32
             }) {
                 let target_buf = match r.buffer_size() {
-                    cpal::SupportedBufferSize::Range { min, max } => (*min).max(240).min(480).min(*max),
+                    cpal::SupportedBufferSize::Range { min, max } => {
+                        (*min).clamp(240, 480).min(*max)
+                    }
                     cpal::SupportedBufferSize::Unknown => 480,
                 };
                 c.sample_rate = cpal::SampleRate(RATE as u32);
@@ -695,18 +715,55 @@ fn build_output(e: &Arc<Engine>) -> Result<(SendStream, String)> {
 
     let try_open = |cfg: &cpal::StreamConfig, r: u32| -> Result<cpal::Stream> {
         match fmt {
-            SampleFormat::F32 => make_out_stream::<f32>(&speaker, cfg, r, channels, e.ring_out.clone(), e.ctl.clone()),
-            SampleFormat::I16 => make_out_stream::<i16>(&speaker, cfg, r, channels, e.ring_out.clone(), e.ctl.clone()),
-            SampleFormat::U16 => make_out_stream::<u16>(&speaker, cfg, r, channels, e.ring_out.clone(), e.ctl.clone()),
-            SampleFormat::I32 => make_out_stream::<i32>(&speaker, cfg, r, channels, e.ring_out.clone(), e.ctl.clone()),
-            SampleFormat::F64 => make_out_stream::<f64>(&speaker, cfg, r, channels, e.ring_out.clone(), e.ctl.clone()),
+            SampleFormat::F32 => make_out_stream::<f32>(
+                &speaker,
+                cfg,
+                r,
+                channels,
+                e.ring_out.clone(),
+                e.ctl.clone(),
+            ),
+            SampleFormat::I16 => make_out_stream::<i16>(
+                &speaker,
+                cfg,
+                r,
+                channels,
+                e.ring_out.clone(),
+                e.ctl.clone(),
+            ),
+            SampleFormat::U16 => make_out_stream::<u16>(
+                &speaker,
+                cfg,
+                r,
+                channels,
+                e.ring_out.clone(),
+                e.ctl.clone(),
+            ),
+            SampleFormat::I32 => make_out_stream::<i32>(
+                &speaker,
+                cfg,
+                r,
+                channels,
+                e.ring_out.clone(),
+                e.ctl.clone(),
+            ),
+            SampleFormat::F64 => make_out_stream::<f64>(
+                &speaker,
+                cfg,
+                r,
+                channels,
+                e.ring_out.clone(),
+                e.ctl.clone(),
+            ),
             other => bail!("formato de salida no soportado ({other:?})"),
         }
     };
     let (stream, used_rate) = match try_open(&low_config, effective_rate) {
         Ok(s) => (s, effective_rate),
         Err(err) => {
-            log::warn(&format!("audio: salida baja latencia falló ({err:#}), usando default"));
+            log::warn(&format!(
+                "audio: salida baja latencia falló ({err:#}), usando default"
+            ));
             (try_open(&default_config, rate)?, rate)
         }
     };
@@ -1060,7 +1117,8 @@ fn sender(
             ptt_hold -= CHUNK as i64;
         }
 
-        let sending = gate && !ctl.mic_muted.load(Ordering::Relaxed) && !ctl.hold.load(Ordering::Relaxed);
+        let sending =
+            gate && !ctl.mic_muted.load(Ordering::Relaxed) && !ctl.hold.load(Ordering::Relaxed);
         if sending {
             let enc = encoder.get_or_insert_with(|| {
                 let mut e = OpusEncoder::new(RATE as i32, 1, Application::Voip)

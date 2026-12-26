@@ -4,26 +4,27 @@
 use crate::audio::{AudioPkt, Ctl};
 use crate::log;
 pub use crate::protocol::{
-    chat_bytes, decode_audio, decode_audio_end, decode_chat, decode_ping, decode_pong,
-    encode_ping, encode_pong, parse_hello, Hello, ALPN, AUDIO, AUDIO_END, CHAT, FILE, PING, PONG,
+    chat_bytes, decode_audio, decode_audio_end, decode_chat, decode_ping, decode_pong, encode_ping,
+    encode_pong, parse_hello, Hello, ALPN, AUDIO, AUDIO_END, CHAT, FILE, PING, PONG,
 };
 use crate::state::Peers;
 use anyhow::Result;
 use bytes::Bytes;
 use iroh::{
-    endpoint::presets,
-    endpoint::Connection,
-    endpoint::IdleTimeout,
-    endpoint::QuicTransportConfig,
-    endpoint::RecvStream,
-    endpoint::VarInt,
-    Endpoint, EndpointId, SecretKey,
+    endpoint::presets, endpoint::Connection, endpoint::IdleTimeout, endpoint::QuicTransportConfig,
+    endpoint::RecvStream, endpoint::VarInt, Endpoint, EndpointId, SecretKey,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::Receiver as StdReceiver;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+/// Tope de lectura de un stream uni de control/chat (salvo archivos, que van
+/// por su propio camino). Cubre el PEOR caso del chat: 2000 caracteres de
+/// 4 bytes UTF-8 + cabecera = 8003 bytes. Antes era 4096 y los mensajes
+/// largos se descartaban en silencio en el receptor (bug-hunt beta7, A-1).
+pub const MAX_UNI_MSG: usize = 8200;
 
 /// Origen monotónico único compartido por `ping_loop` y `conn_task`.
 fn epoch_us() -> u64 {
@@ -188,7 +189,9 @@ impl Net {
         let ep = self.endpoint.clone();
         let ev = self.events.clone();
         let peers = self.peers.clone();
-        let tags = Arc::new(AtomicU64::new(self.tags.load(Ordering::Relaxed) + 1_000_000));
+        let tags = Arc::new(AtomicU64::new(
+            self.tags.load(Ordering::Relaxed) + 1_000_000,
+        ));
         tokio::spawn(async move {
             let err_state: Arc<std::sync::Mutex<Option<(String, Instant, u32)>>> =
                 Arc::new(std::sync::Mutex::new(None));
@@ -202,7 +205,7 @@ impl Net {
                         Ok(conn) => {
                             let id = conn.remote_id();
                             match conn.accept_uni().await {
-                                Ok(mut r) => match r.read_to_end(4096).await {
+                                Ok(mut r) => match r.read_to_end(MAX_UNI_MSG).await {
                                     Ok(hello) => {
                                         if hello.first() == Some(&CHAT) {
                                             if let Some(text) = decode_chat(&hello) {
@@ -258,7 +261,13 @@ impl Net {
 }
 
 /// Lee todo lo que llega por una conexión: voz Opus, fin de frase, ping/pong y streams uni.
-fn conn_task(conn: Connection, id: EndpointId, tag: u64, ev: UnboundedSender<NetEvent>, peers: Peers) {
+fn conn_task(
+    conn: Connection,
+    id: EndpointId,
+    tag: u64,
+    ev: UnboundedSender<NetEvent>,
+    peers: Peers,
+) {
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -281,7 +290,7 @@ fn conn_task(conn: Connection, id: EndpointId, tag: u64, ev: UnboundedSender<Net
                                 Ok(()) => {}
                                 Err(_) => continue,
                             }
-                            let rest = match s.read_to_end(4096).await {
+                            let rest = match s.read_to_end(MAX_UNI_MSG).await {
                                 Ok(r) => r,
                                 Err(_) => continue,
                             };
@@ -472,6 +481,20 @@ mod tests {
     use rusty_opus::{Application, OpusEncoder};
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    #[test]
+    fn chat_peor_caso_cabe_en_el_tope_uni() {
+        // Regresión A-1 (bug-hunt beta7): el mensaje de chat más grande posible
+        // (2000 caracteres de 4 bytes) debe caber en el tope de read_to_end.
+        let txt: String = "\u{1F600}".repeat(2000);
+        let b = chat_bytes(&txt);
+        assert_eq!(b.len(), 3 + 8000, "2000 caracteres de 4 bytes + cabecera");
+        assert!(
+            b.len() <= MAX_UNI_MSG,
+            "el chat máximo debe caber en el tope de read_to_end"
+        );
+        assert_eq!(decode_chat(&b).as_deref(), Some(txt.as_str()));
+    }
 
     #[test]
     fn iroh_datagram_opus_roundtrip_and_pong_rx() {

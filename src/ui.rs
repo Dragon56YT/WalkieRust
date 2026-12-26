@@ -16,11 +16,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::{ChatRow, FriendRow, GroupRow, MainWindow, MemRow, NoteRow, PartRow, RecentRow, ReqRow, XferRow};
+use crate::{
+    ChatRow, FriendRow, GroupRow, MainWindow, MemRow, NoteRow, PartRow, RecentRow, ReqRow, XferRow,
+};
 
 /// marcas de tiempo de los avisos, alineadas con las filas del modelo
 type NotesList = Arc<Mutex<Vec<Instant>>>;
 
+#[allow(clippy::too_many_arguments)] // puente de montaje de la app: ya firmado así desde Dev; agruparlo no aporta
 pub fn run(
     store: Arc<Mutex<Store>>,
     peers: Peers,
@@ -61,7 +64,9 @@ pub fn run(
         ui.set_mic_gain(s.settings.mic_gain * 0.5);
         ui.set_mic_gain_txt(format!("{} %", (s.settings.mic_gain * 100.0).round() as i32).into());
         ui.set_master_vol(s.settings.master_vol * 0.5);
-        ui.set_master_vol_txt(format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into());
+        ui.set_master_vol_txt(
+            format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into(),
+        );
         ui.set_dnd(s.settings.dnd);
         ui.set_prevent_sleep(s.settings.prevent_sleep);
         ui.set_remember_mute(s.settings.remember_mute);
@@ -105,7 +110,8 @@ pub fn run(
             ui.set_compact_mode(true);
         }
         // Guía de primera vez (Beta 6 QoL): solo si nunca la vio y no tiene nada.
-        want_wizard = !s.settings.first_run_done && s.friends.is_empty() && s.settings.my_name.is_empty();
+        want_wizard =
+            !s.settings.first_run_done && s.friends.is_empty() && s.settings.my_name.is_empty();
         crate::overlay::set_cfg(crate::overlay::OverlayCfg::from_settings(
             s.settings.ov_corner,
             s.settings.ov_alpha,
@@ -117,7 +123,12 @@ pub fn run(
     }
     let (ww, wh, wx, wy) = {
         let s = store.lock().unwrap();
-        (s.settings.win_w, s.settings.win_h, s.settings.win_x, s.settings.win_y)
+        (
+            s.settings.win_w,
+            s.settings.win_h,
+            s.settings.win_x,
+            s.settings.win_y,
+        )
     };
     refresh_friends(&ui, &store, &peers, &probes);
     refresh_groups(&ui, &store);
@@ -139,7 +150,8 @@ pub fn run(
         if ww >= minw && wh >= minh && ww <= 8192 && wh <= 8192 {
             ui.window().set_size(slint::PhysicalSize::new(ww, wh));
             if (wx, wy) != (-1, -1) && pos_on_screen(wx, wy) {
-                ui.window().set_position(slint::PhysicalPosition::new(wx, wy));
+                ui.window()
+                    .set_position(slint::PhysicalPosition::new(wx, wy));
             }
         }
     }
@@ -240,7 +252,7 @@ pub fn run(
     });
     let tx = actions.clone();
     ui.on_set_threshold(move |v| {
-        let _ = tx.send(Action::SetThreshold(v.max(0.0).min(1.0)));
+        let _ = tx.send(Action::SetThreshold(v.clamp(0.0, 1.0)));
     });
     let tx = actions.clone();
     ui.on_set_my_name(move |name| {
@@ -325,7 +337,7 @@ pub fn run(
     });
     let tx = actions.clone();
     ui.on_set_sounds(move |v| {
-        let _ = tx.send(Action::SetSounds(v.max(0.0).min(1.0)));
+        let _ = tx.send(Action::SetSounds(v.clamp(0.0, 1.0)));
     });
     let tx = actions.clone();
     let weak_loss = ui.as_weak();
@@ -623,7 +635,11 @@ pub fn run(
             let _ = tx.send(Action::SetMuteNotesInCall(true));
             let _ = tx.send(Action::SetGamingMode(true));
         } else {
-            let (ov, top, notes) = gaming_prev.lock().unwrap().take().unwrap_or((false, false, false));
+            let (ov, top, notes) = gaming_prev
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or((false, false, false));
             u.set_compact_mode(false);
             u.set_overlay_enabled(ov);
             u.set_win_topmost(top);
@@ -646,7 +662,11 @@ pub fn run(
     ui.on_copy_friend_code(move |name| {
         let code = {
             let s = store_cc.lock().unwrap();
-            s.friends.iter().find(|f| *f.name == *name).map(|f| f.id.clone()).unwrap_or_default()
+            s.friends
+                .iter()
+                .find(|f| *f.name == *name)
+                .map(|f| f.id.clone())
+                .unwrap_or_default()
         };
         if !code.is_empty() {
             let _ = tx.send(Action::CopyText(code));
@@ -714,27 +734,29 @@ pub fn run(
     // configuración del overlay (Beta 6 QoL)
     let tx = actions.clone();
     let weak_ov_cfg = ui.as_weak();
-    ui.on_set_overlay_cfg(move |corner, alpha01, scale, monitor, ping, names, autohide| {
-        if let Some(u) = weak_ov_cfg.upgrade() {
-            let alpha = (alpha01.clamp(0.16, 1.0) * 255.0).round() as u8;
-            u.set_ov_corner(corner.max(0).min(3));
-            u.set_ov_alpha(alpha01);
-            u.set_ov_scale(scale.max(0).min(2));
-            u.set_ov_monitor(monitor.max(0).min(1));
-            u.set_ov_show_ping(ping);
-            u.set_ov_show_names(names);
-            u.set_ov_autohide(autohide);
-            let _ = tx.send(Action::SetOverlayCfg(
-                corner.max(0).min(3) as u8,
-                alpha,
-                scale.max(0).min(2) as u8,
-                monitor.max(0).min(1) as u8,
-                ping,
-                names,
-                autohide,
-            ));
-        }
-    });
+    ui.on_set_overlay_cfg(
+        move |corner, alpha01, scale, monitor, ping, names, autohide| {
+            if let Some(u) = weak_ov_cfg.upgrade() {
+                let alpha = (alpha01.clamp(0.16, 1.0) * 255.0).round() as u8;
+                u.set_ov_corner(corner.clamp(0, 3));
+                u.set_ov_alpha(alpha01);
+                u.set_ov_scale(scale.clamp(0, 2));
+                u.set_ov_monitor(monitor.clamp(0, 1));
+                u.set_ov_show_ping(ping);
+                u.set_ov_show_names(names);
+                u.set_ov_autohide(autohide);
+                let _ = tx.send(Action::SetOverlayCfg(
+                    corner.clamp(0, 3) as u8,
+                    alpha,
+                    scale.clamp(0, 2) as u8,
+                    monitor.clamp(0, 1) as u8,
+                    ping,
+                    names,
+                    autohide,
+                ));
+            }
+        },
+    );
     // ---- editar grupos guardados (Beta 6 QoL): modal con miembros ----
     let edit_members: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let store_eg = store.clone();
@@ -743,12 +765,16 @@ pub fn run(
     ui.on_edit_group(move |name| {
         let members: Vec<String> = {
             let s = store_eg.lock().unwrap();
-            s.groups.iter().find(|g| *g.name == *name).map(|g| g.members.clone()).unwrap_or_default()
+            s.groups
+                .iter()
+                .find(|g| *g.name == *name)
+                .map(|g| g.members.clone())
+                .unwrap_or_default()
         };
         *em_open.lock().unwrap() = members;
         if let Some(u) = weak_eg.upgrade() {
-            u.set_edit_group_old(name.clone().into());
-            u.set_edit_group_name(name.into());
+            u.set_edit_group_old(name.clone());
+            u.set_edit_group_name(name);
             refresh_group_editor(&u, &store_eg, &em_open);
             u.set_edit_group_open(true);
         }
@@ -759,7 +785,10 @@ pub fn run(
     ui.on_edit_group_add(move |friend_name| {
         let id = {
             let s = store_ega.lock().unwrap();
-            s.friends.iter().find(|f| *f.name == *friend_name).map(|f| f.id.clone())
+            s.friends
+                .iter()
+                .find(|f| *f.name == *friend_name)
+                .map(|f| f.id.clone())
         };
         if let Some(id) = id {
             let mut m = em_add.lock().unwrap();
@@ -777,7 +806,10 @@ pub fn run(
     ui.on_edit_group_remove(move |friend_name| {
         let id = {
             let s = store_egr.lock().unwrap();
-            s.friends.iter().find(|f| *f.name == *friend_name).map(|f| f.id.clone())
+            s.friends
+                .iter()
+                .find(|f| *f.name == *friend_name)
+                .map(|f| f.id.clone())
         };
         if let Some(id) = id {
             em_rm.lock().unwrap().retain(|m| *m != id);
@@ -974,7 +1006,8 @@ pub fn run(
     let notes_q = notes.clone();
     let call_start_q = call_start.clone();
     let engine_q = engine.clone();
-    let dev_cache: Arc<Mutex<(Vec<String>, Vec<String>)>> = Arc::new(Mutex::new((Vec::new(), Vec::new())));
+    let dev_cache: Arc<Mutex<(Vec<String>, Vec<String>)>> =
+        Arc::new(Mutex::new((Vec::new(), Vec::new())));
     let my_id_q = my_id_slot;
     std::thread::Builder::new()
         .name("refresco-ui".into())
@@ -1183,7 +1216,7 @@ pub fn run(
         .unwrap();
 
     if let Err(e) = ui.run() {
-        eprintln!("interfaz: {e:#}");
+        crate::log::error(&format!("interfaz: {e:#}"));
     }
 }
 
@@ -1202,7 +1235,15 @@ fn initial_of(name: &str) -> SharedString {
     }
 }
 
-fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &crate::friends::Probes, notes: &NotesList, call_start: &Arc<Mutex<Option<Instant>>>, e: UiEvent) {
+fn apply(
+    ui: &MainWindow,
+    store: &Arc<Mutex<Store>>,
+    peers: &Peers,
+    probes: &crate::friends::Probes,
+    notes: &NotesList,
+    call_start: &Arc<Mutex<Option<Instant>>>,
+    e: UiEvent,
+) {
     match e {
         UiEvent::MyCode(c) => {
             ui.set_my_code(c.into());
@@ -1217,7 +1258,7 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
         UiEvent::Incoming(show, name, count) => {
             ui.set_incoming(show);
             ui.set_incoming_name(name.into());
-            ui.set_incoming_count(count.max(0) as i32);
+            ui.set_incoming_count(count as i32);
             if show {
                 flash_taskbar();
             }
@@ -1230,6 +1271,8 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
         UiEvent::CallEnded => {
             ui.set_in_call(false);
             ui.set_compact_mode(false);
+            // La espera no debe quedarse encendida para la próxima llamada.
+            ui.set_hold_on(false);
             ui.set_confirm_leave_open(false);
             ui.set_all_muted(false);
             ui.set_n_parts(0);
@@ -1248,9 +1291,15 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
         }
         UiEvent::Chat { from, text, mine } => {
             if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
-                let s = crate::log::now_secs() % 86400;
-                let time = format!("{:02}:{:02}", s / 3600, (s % 3600) / 60);
-                m.push(ChatRow { from: from.into(), text: text.into(), time: time.into(), mine });
+                // Hora LOCAL del usuario (antes: UTC, 1–2 h atrasada) — bug-hunt beta7, A-4.
+                let (h, mi) = crate::log::local_hhmm();
+                let time = format!("{h:02}:{mi:02}");
+                m.push(ChatRow {
+                    from: from.into(),
+                    text: text.into(),
+                    time: time.into(),
+                    mine,
+                });
             }
             if !mine && ui.get_screen() != 1 {
                 ui.set_unread_chat(ui.get_unread_chat() + 1);
@@ -1274,7 +1323,12 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
         UiEvent::FillAddCode(code) => {
             ui.set_add_code_text(code.into());
         }
-        UiEvent::RoomInfo { active, is_host, locked, code } => {
+        UiEvent::RoomInfo {
+            active,
+            is_host,
+            locked,
+            code,
+        } => {
             ui.set_room_active(active);
             ui.set_room_is_host(is_host);
             ui.set_room_locked(locked);
@@ -1287,7 +1341,10 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
             let has = !list.is_empty();
             let rows: Vec<ReqRow> = list
                 .into_iter()
-                .map(|(id, name)| ReqRow { id: id.into(), name: name.into() })
+                .map(|(id, name)| ReqRow {
+                    id: id.into(),
+                    name: name.into(),
+                })
                 .collect();
             ui.set_room_reqs(ModelRc::new(VecModel::from(rows)));
             if has {
@@ -1298,7 +1355,10 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
             let has = !list.is_empty();
             let rows: Vec<ReqRow> = list
                 .into_iter()
-                .map(|(id, name)| ReqRow { id: id.into(), name: name.into() })
+                .map(|(id, name)| ReqRow {
+                    id: id.into(),
+                    name: name.into(),
+                })
                 .collect();
             ui.set_friend_reqs(ModelRc::new(VecModel::from(rows)));
             if has {
@@ -1309,20 +1369,42 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
             ui.set_room_awaiting(show);
             ui.set_room_awaiting_text(text.into());
         }
-        UiEvent::Transfer { id, name, kind, sent, total, done, failed, incoming } => {
-            if let Some(m) = ui.get_transfers().as_any().downcast_ref::<VecModel<XferRow>>() {
+        UiEvent::Transfer {
+            id,
+            name,
+            kind,
+            sent,
+            total,
+            done,
+            failed,
+            incoming,
+        } => {
+            if let Some(m) = ui
+                .get_transfers()
+                .as_any()
+                .downcast_ref::<VecModel<XferRow>>()
+            {
                 let id_i = id as i32;
-                let existing = (0..m.row_count()).find(|&i| m.row_data(i).is_some_and(|r| r.id == id_i));
+                let existing =
+                    (0..m.row_count()).find(|&i| m.row_data(i).is_some_and(|r| r.id == id_i));
                 if done || failed {
                     if let Some(idx) = existing {
                         let _ = m.remove(idx);
                     }
                 } else {
-                    let pct = if total > 0 { (sent as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 };
+                    let pct = if total > 0 {
+                        (sent as f32 / total as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     let dir = if incoming { "↓" } else { "↑" };
                     let tag = if kind == "image" { "IMG" } else { "ARCH" };
                     let label = format!("{dir} [{tag}] {name} · {:.0}%", pct * 100.0);
-                    let row = XferRow { id: id_i, label: label.into(), progress: pct };
+                    let row = XferRow {
+                        id: id_i,
+                        label: label.into(),
+                        progress: pct,
+                    };
                     if let Some(idx) = existing {
                         m.set_row_data(idx, row);
                     } else {
@@ -1331,17 +1413,33 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
                 }
             }
         }
-        UiEvent::ChatFile { from, name, size_txt, kind, path, mine } => {
+        UiEvent::ChatFile {
+            from,
+            name,
+            size_txt,
+            kind,
+            path,
+            mine,
+        } => {
             if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
-                let s = crate::log::now_secs() % 86400;
-                let time = format!("{:02}:{:02}", s / 3600, (s % 3600) / 60);
-                let tag = if kind == "image" { "[Imagen]" } else { "[Archivo]" };
+                let (h, mi) = crate::log::local_hhmm();
+                let time = format!("{h:02}:{mi:02}");
+                let tag = if kind == "image" {
+                    "[Imagen]"
+                } else {
+                    "[Archivo]"
+                };
                 let text = if path.is_empty() {
                     format!("{tag} {name} ({size_txt})")
                 } else {
                     format!("{tag} {name} ({size_txt}) · Descargas\\WalkieRust")
                 };
-                m.push(ChatRow { from: from.into(), text: text.into(), time: time.into(), mine });
+                m.push(ChatRow {
+                    from: from.into(),
+                    text: text.into(),
+                    time: time.into(),
+                    mine,
+                });
             }
             if !mine && ui.get_screen() != 1 {
                 ui.set_unread_chat(ui.get_unread_chat() + 1);
@@ -1362,9 +1460,13 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
             ui.set_ns_mix(s.settings.ns_mix);
             ui.set_ns_mix_txt(format!("{} %", (s.settings.ns_mix * 100.0).round() as i32).into());
             ui.set_mic_gain(s.settings.mic_gain * 0.5);
-            ui.set_mic_gain_txt(format!("{} %", (s.settings.mic_gain * 100.0).round() as i32).into());
+            ui.set_mic_gain_txt(
+                format!("{} %", (s.settings.mic_gain * 100.0).round() as i32).into(),
+            );
             ui.set_master_vol(s.settings.master_vol * 0.5);
-            ui.set_master_vol_txt(format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into());
+            ui.set_master_vol_txt(
+                format!("{} %", (s.settings.master_vol * 100.0).round() as i32).into(),
+            );
             ui.set_dnd(s.settings.dnd);
             ui.set_ptt_tail(s.settings.ptt_tail_ms as f32 / 400.0);
             ui.set_ptt_tail_txt(format!("{} ms", s.settings.ptt_tail_ms).into());
@@ -1381,7 +1483,6 @@ fn apply(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &cra
             ui.set_show_tooltips(s.settings.show_tooltips);
             ui.set_auto_level(s.settings.auto_level);
             ui.set_ptt_toggle(s.settings.ptt_toggle);
-            ui.set_overlay_enabled(s.settings.overlay_enabled);
             ui.set_ov_corner(s.settings.ov_corner as i32);
             ui.set_ov_alpha(s.settings.ov_alpha as f32 / 255.0);
             ui.set_ov_scale(s.settings.ov_scale as i32);
@@ -1446,18 +1547,38 @@ fn eq_friend(a: &FriendRow, b: &FriendRow) -> bool {
         && a.rtt == b.rtt
 }
 
-fn refresh_friends(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, probes: &crate::friends::Probes) {
+fn refresh_friends(
+    ui: &MainWindow,
+    store: &Arc<Mutex<Store>>,
+    peers: &Peers,
+    probes: &crate::friends::Probes,
+) {
     let rows: Vec<FriendRow> = {
-        let s = store.lock().unwrap();
+        // Orden de locks fijo (auditoría beta7): primero `peers` y se suelta,
+        // luego `store`. Antes era store→peers, justo lo contrario que
+        // `snapshot()`: con ambos hilos cruzándose cabía un interbloqueo
+        // (y el de `peers` lo usa también el mezclador de audio).
         let in_call_ids: Vec<EndpointId> = peers.lock().unwrap().keys().copied().collect();
+        let s = store.lock().unwrap();
         let pr = probes.lock().unwrap();
         s.friends
             .iter()
             .map(|f| {
                 // sonda «¿quién está?»: fresca solo si se hizo hace < 5 min
                 let (online, rtt) = match pr.get(&f.id) {
-                    Some(i) if i.at > 0 && crate::log::now_secs().saturating_sub(i.at) < 300 && i.online => {
-                        (true, if i.rtt_ms > 0 { format!("{} ms", i.rtt_ms) } else { String::new() })
+                    Some(i)
+                        if i.at > 0
+                            && crate::log::now_secs().saturating_sub(i.at) < 300
+                            && i.online =>
+                    {
+                        (
+                            true,
+                            if i.rtt_ms > 0 {
+                                format!("{} ms", i.rtt_ms)
+                            } else {
+                                String::new()
+                            },
+                        )
                     }
                     _ => (false, String::new()),
                 };
@@ -1480,10 +1601,13 @@ fn refresh_friends(ui: &MainWindow, store: &Arc<Mutex<Store>>, peers: &Peers, pr
             .collect()
     };
     // Sin cambios → no tocar el modelo (no resetea hover ni scroll).
-    if let Some(m) = ui.get_friends().as_any().downcast_ref::<VecModel<FriendRow>>() {
+    if let Some(m) = ui
+        .get_friends()
+        .as_any()
+        .downcast_ref::<VecModel<FriendRow>>()
+    {
         let same = m.row_count() == rows.len()
-            && (0..rows.len())
-                .all(|i| m.row_data(i).is_some_and(|r| eq_friend(&r, &rows[i])));
+            && (0..rows.len()).all(|i| m.row_data(i).is_some_and(|r| eq_friend(&r, &rows[i])));
         if same {
             return;
         }
@@ -1513,13 +1637,18 @@ fn refresh_recents(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
             })
             .collect()
     };
-    if let Some(m) = ui.get_recents().as_any().downcast_ref::<VecModel<RecentRow>>() {
+    if let Some(m) = ui
+        .get_recents()
+        .as_any()
+        .downcast_ref::<VecModel<RecentRow>>()
+    {
         let same = m.row_count() == rows.len()
-            && (0..rows.len())
-                .all(|i| m.row_data(i).is_some_and(|a| {
+            && (0..rows.len()).all(|i| {
+                m.row_data(i).is_some_and(|a| {
                     let b = &rows[i];
                     a.label == b.label && a.when == b.when
-                }));
+                })
+            });
         if same {
             return;
         }
@@ -1532,7 +1661,10 @@ fn refresh_groups(ui: &MainWindow, store: &Arc<Mutex<Store>>) {
     let rows: Vec<GroupRow> = s
         .groups
         .iter()
-        .map(|g| GroupRow { name: g.name.clone().into(), count: g.members.len() as i32 })
+        .map(|g| GroupRow {
+            name: g.name.clone().into(),
+            count: g.members.len() as i32,
+        })
         .collect();
     ui.set_groups(ModelRc::new(VecModel::from(rows)));
 }
@@ -1602,6 +1734,16 @@ fn is_window_minimized() -> bool {
         fn IsWindow(hwnd: isize) -> i32;
         fn IsIconic(hwnd: isize) -> i32;
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowLongW(hwnd: isize, index: i32) -> isize;
+    }
+    // GWL_EXSTYLE; ventana herramienta = overlay (se debe IGNORAR al buscar
+    // la ventana principal, bug-hunt beta7 A-2).
+    const GWL_EXSTYLE: i32 = -16;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    #[inline]
+    fn is_tool_window(hwnd: isize) -> bool {
+        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }
+        &WS_EX_TOOLWINDOW != 0
     }
     static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
     let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);
@@ -1617,6 +1759,7 @@ fn is_window_minimized() -> bool {
             if wpid == s.pid
                 && unsafe { IsWindowVisible(h) } != 0
                 && unsafe { GetWindowTextLengthW(h) } > 0
+                && !is_tool_window(h)
             {
                 s.found = h;
                 return 0;
@@ -1661,13 +1804,26 @@ fn trim_working_set() {
 fn trim_working_set() {}
 
 /// Refresca el modal «editar grupo»: chips de miembros y opciones para añadir.
-fn refresh_group_editor(ui: &MainWindow, store: &Arc<Mutex<Store>>, members: &Arc<Mutex<Vec<String>>>) {
+fn refresh_group_editor(
+    ui: &MainWindow,
+    store: &Arc<Mutex<Store>>,
+    members: &Arc<Mutex<Vec<String>>>,
+) {
     let s = store.lock().unwrap();
     let m = members.lock().unwrap();
     let name_of = |id: &String| -> String {
-        s.friends.iter().find(|f| &f.id == id).map(|f| f.name.clone()).unwrap_or_else(|| id.chars().take(6).collect())
+        s.friends
+            .iter()
+            .find(|f| &f.id == id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| id.chars().take(6).collect())
     };
-    let rows: Vec<MemRow> = m.iter().map(|id| MemRow { name: name_of(id).into() }).collect();
+    let rows: Vec<MemRow> = m
+        .iter()
+        .map(|id| MemRow {
+            name: name_of(id).into(),
+        })
+        .collect();
     let opts: Vec<SharedString> = s
         .friends
         .iter()
@@ -1675,7 +1831,11 @@ fn refresh_group_editor(ui: &MainWindow, store: &Arc<Mutex<Store>>, members: &Ar
         .map(|f| SharedString::from(f.name.as_str()))
         .collect();
     ui.set_group_members(ModelRc::new(VecModel::from(rows)));
-    ui.set_edit_group_options(ModelRc::new(VecModel::from(if opts.is_empty() { vec!["(sin más amigos)".into()] } else { opts })));
+    ui.set_edit_group_options(ModelRc::new(VecModel::from(if opts.is_empty() {
+        vec!["(sin más amigos)".into()]
+    } else {
+        opts
+    })));
 }
 
 /// SIEMPRE ENCIMA (Beta 6 QoL): aplica o quita `HWND_TOPMOST` en la ventana
@@ -1689,13 +1849,27 @@ pub fn apply_topmost(on: bool) {
             fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
             fn IsWindowVisible(hwnd: isize) -> i32;
             fn GetWindowTextLengthW(hwnd: isize) -> i32;
-            fn SetWindowPos(hwnd: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+            fn GetWindowLongW(hwnd: isize, index: i32) -> isize;
+            fn SetWindowPos(
+                hwnd: isize,
+                after: isize,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                flags: u32,
+            ) -> i32;
         }
         const SWP_NOSIZE: u32 = 0x0001;
         const SWP_NOMOVE: u32 = 0x0002;
         const SWP_NOACTIVATE: u32 = 0x0010;
         const HWND_TOPMOST: isize = -1;
         const HWND_NOTOPMOST: isize = -2;
+        // El overlay (WS_EX_TOOLWINDOW) se ignora al buscar la ventana
+        // principal: con el overlay visible, el primer encontrado era él y
+        // el «siempre encima» no se aplicaba a la app (bug-hunt beta7, A-2).
+        const GWL_EXSTYLE: i32 = -16;
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
         struct Search {
             pid: u32,
             found: isize,
@@ -1704,13 +1878,20 @@ pub fn apply_topmost(on: bool) {
             let s = unsafe { &mut *(lp as *mut Search) };
             let mut wpid = 0u32;
             unsafe { GetWindowThreadProcessId(h, &mut wpid) };
-            if wpid == s.pid && unsafe { IsWindowVisible(h) } != 0 && unsafe { GetWindowTextLengthW(h) } > 0 {
+            if wpid == s.pid
+                && unsafe { IsWindowVisible(h) } != 0
+                && unsafe { GetWindowTextLengthW(h) } > 0
+                && (unsafe { GetWindowLongW(h, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) == 0
+            {
                 s.found = h;
                 return 0;
             }
             1
         }
-        let mut search = Search { pid: unsafe { GetCurrentProcessId() }, found: 0 };
+        let mut search = Search {
+            pid: unsafe { GetCurrentProcessId() },
+            found: 0,
+        };
         unsafe { EnumWindows(enum_cb, &mut search as *mut Search as isize) };
         if search.found != 0 {
             unsafe {
@@ -1740,9 +1921,14 @@ fn restore_window_win32() {
         fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowLongW(hwnd: isize, index: i32) -> isize;
         fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
     }
+    // sin toolwindows: restaurar el overlay en vez de la app no servía de nada
+    // (bug-hunt beta7, A-2)
+    const GWL_EXSTYLE: i32 = -16;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     struct Search {
         pid: u32,
         found: isize,
@@ -1751,7 +1937,10 @@ fn restore_window_win32() {
         let s = unsafe { &mut *(lp as *mut Search) };
         let mut wpid = 0u32;
         unsafe { GetWindowThreadProcessId(h, &mut wpid) };
-        if wpid == s.pid && unsafe { GetWindowTextLengthW(h) } > 0 {
+        if wpid == s.pid
+            && unsafe { GetWindowTextLengthW(h) } > 0
+            && (unsafe { GetWindowLongW(h, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) == 0
+        {
             s.found = h;
             return 0;
         }
@@ -1813,8 +2002,13 @@ fn flash_taskbar() {
         fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
         fn IsWindowVisible(hwnd: isize) -> i32;
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowLongW(hwnd: isize, index: i32) -> isize;
         fn FlashWindowEx(pfwi: *const FlashWInfo) -> i32;
     }
+    // sin toolwindows: parpadear el overlay no enciende nada en la barra
+    // (bug-hunt beta7, A-2)
+    const GWL_EXSTYLE: i32 = -16;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     struct Search {
         pid: u32,
         found: isize,
@@ -1826,6 +2020,7 @@ fn flash_taskbar() {
         if wpid == s.pid
             && unsafe { IsWindowVisible(h) } != 0
             && unsafe { GetWindowTextLengthW(h) } > 0
+            && (unsafe { GetWindowLongW(h, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) == 0
         {
             s.found = h;
             return 0;
@@ -1853,6 +2048,9 @@ fn flash_taskbar() {
 fn flash_taskbar() {}
 
 /// Foto de los participantes: los de la llamada y quien reconecta.
+/// Orden de locks (auditoría beta7): UNA sola foto de `store` al principio y
+/// sueltas; dentro de `peers`/`recon` ya no se toca `store` (antes se tomaba
+/// una cerradura por persona y, lo peor, en orden inverso a `refresh_friends`).
 fn snapshot(
     peers: &Peers,
     recon: &Recon,
@@ -1863,6 +2061,19 @@ fn snapshot(
     let mut v: Vec<(Instant, PartRow)> = Vec::new();
     let mic_muted = ctl.mic_muted.load(Ordering::Relaxed);
     let talking_now = !mic_muted && ctl.mic_level() > get_f32(&ctl.threshold).max(0.015);
+    let (friend_names, friend_ids): (
+        std::collections::HashMap<String, String>,
+        std::collections::HashSet<String>,
+    ) = {
+        let s = store.lock().unwrap();
+        let names = s
+            .friends
+            .iter()
+            .map(|f| (f.id.clone(), f.name.clone()))
+            .collect();
+        let ids = s.friends.iter().map(|f| f.id.clone()).collect();
+        (names, ids)
+    };
     {
         let g = peers.lock().unwrap();
         for (id, p) in g.iter() {
@@ -1870,7 +2081,11 @@ fn snapshot(
             let rx_tag = if rx_ok { "" } else { " · sin recibir tu voz" };
             let route = crate::net::peer_route(&p.conn);
             let quality: i32 = if p.ping > 120.0 || p.jitter.cuts >= 5 || route == "repetidor" {
-                if p.ping > 200.0 || p.jitter.cuts >= 10 { 2 } else { 1 }
+                if p.ping > 200.0 || p.jitter.cuts >= 10 {
+                    2
+                } else {
+                    1
+                }
             } else {
                 0
             };
@@ -1883,13 +2098,20 @@ fn snapshot(
             );
             let sas = match my_id {
                 Some(me) => crate::protocol::sas_code(me, id),
-                None => format!("{:02X}{:02X}·{:02X}{:02X}", id.as_bytes()[0], id.as_bytes()[1], id.as_bytes()[2], id.as_bytes()[3]),
+                None => format!(
+                    "{:02X}{:02X}·{:02X}{:02X}",
+                    id.as_bytes()[0],
+                    id.as_bytes()[1],
+                    id.as_bytes()[2],
+                    id.as_bytes()[3]
+                ),
             };
-            let is_friend = store.lock().unwrap().friend(id).is_some();
+            let key = id.to_string();
+            let is_friend = friend_ids.contains(&key);
             v.push((
                 p.joined,
                 PartRow {
-                    key: id.to_string().into(),
+                    key: key.into(),
                     name: p.name.clone().into(),
                     initial: initial_of(&p.name),
                     speaking: p.level > 0.02,
@@ -1908,11 +2130,15 @@ fn snapshot(
     {
         let rec = recon.lock().unwrap();
         for id in rec.keys() {
-            let name = store.lock().unwrap().name_for(id);
+            let key = id.to_string();
+            let name = friend_names
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| id.to_string().chars().take(8).collect());
             v.push((
                 Instant::now(),
                 PartRow {
-                    key: id.to_string().into(),
+                    key: key.into(),
                     name: name.clone().into(),
                     initial: initial_of(&name),
                     speaking: false,
@@ -1923,7 +2149,7 @@ fn snapshot(
                     muted: false,
                     reconnecting: true,
                     solo: false,
-                    is_friend: store.lock().unwrap().friend(id).is_some(),
+                    is_friend: friend_ids.contains(&id.to_string()),
                 },
             ));
         }
@@ -1950,19 +2176,21 @@ fn eq_row(a: &PartRow, b: &PartRow) -> bool {
 /// Actualiza el modelo de participantes con diferencias, sin perder arrastres.
 fn update_parts(ui: &MainWindow, rows: &[PartRow]) {
     let model = ui.get_parts();
-    let Some(m) = model.as_any().downcast_ref::<VecModel<PartRow>>() else { return };
-    for i in 0..rows.len() {
+    let Some(m) = model.as_any().downcast_ref::<VecModel<PartRow>>() else {
+        return;
+    };
+    for (i, row) in rows.iter().enumerate() {
         match m.row_data(i) {
-            Some(c) if c.key == rows[i].key => {
-                if !eq_row(&c, &rows[i]) {
-                    m.set_row_data(i, rows[i].clone());
+            Some(c) if c.key == row.key => {
+                if !eq_row(&c, row) {
+                    m.set_row_data(i, row.clone());
                 }
             }
             _ => {
                 if m.row_count() > i {
-                    m.set_row_data(i, rows[i].clone());
+                    m.set_row_data(i, row.clone());
                 } else {
-                    m.push(rows[i].clone());
+                    m.push(row.clone());
                 }
             }
         }
@@ -1973,7 +2201,10 @@ fn update_parts(ui: &MainWindow, rows: &[PartRow]) {
 }
 
 fn push_note(ui: &MainWindow, notes: &NotesList, text: String, strong: bool) {
-    let row = NoteRow { text: text.into(), strong };
+    let row = NoteRow {
+        text: text.into(),
+        strong,
+    };
     let mut l = notes.lock().unwrap();
     while l.len() >= 2 {
         l.remove(0);

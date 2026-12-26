@@ -57,7 +57,8 @@ pub fn set_state(kind: u8, balloon: Option<(String, String)>) {
                 *lb = balloon.clone();
             }
         }
-        let changed = TRAY_KIND.swap(kind.min(3), Ordering::Relaxed) != kind.min(3) || balloon.is_some();
+        let changed =
+            TRAY_KIND.swap(kind.min(3), Ordering::Relaxed) != kind.min(3) || balloon.is_some();
         if changed {
             let hwnd = TRAY_HWND.load(Ordering::Relaxed);
             if hwnd != 0 {
@@ -121,7 +122,15 @@ pub fn start(
 ) {
     #[cfg(not(windows))]
     {
-        let _ = (ctl, store, actions, on_mute_cue, on_deafen_cue, on_show, on_quit);
+        let _ = (
+            ctl,
+            store,
+            actions,
+            on_mute_cue,
+            on_deafen_cue,
+            on_show,
+            on_quit,
+        );
     }
     #[cfg(windows)]
     {
@@ -277,7 +286,15 @@ mod win {
         fn LoadIconW(h_inst: isize, name: *const u16) -> isize;
         fn CreatePopupMenu() -> isize;
         fn AppendMenuW(h_menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
-        fn TrackPopupMenu(h_menu: isize, flags: u32, x: i32, y: i32, res: i32, hwnd: isize, rect: *const c_void) -> i32;
+        fn TrackPopupMenu(
+            h_menu: isize,
+            flags: u32,
+            x: i32,
+            y: i32,
+            res: i32,
+            hwnd: isize,
+            rect: *const c_void,
+        ) -> i32;
         fn DestroyMenu(h_menu: isize) -> i32;
         fn GetCursorPos(pt: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
@@ -366,33 +383,78 @@ mod win {
                 } else if l == WM_RBUTTONUP {
                     let menu = unsafe { CreatePopupMenu() };
                     if menu != 0 {
-                        let ctx = TRAY_CTX.lock().unwrap();
-                        let Some(ctx) = ctx.as_ref() else { return 0 };
-                        let muted = ctx.ctl.mic_muted.load(Ordering::Relaxed);
-                        let deaf = ctx.ctl.deafened.load(Ordering::Relaxed);
-                        let ringing = ctx.ctl.ringing.load(Ordering::Relaxed);
-                        let in_call = ctx.ctl.in_call.load(Ordering::Relaxed);
-                        let (top, overlay) = {
-                            let s = ctx.store.lock().unwrap();
-                            (s.settings.always_on_top, s.settings.overlay_enabled)
+                        // Capturar el estado en una foto y SOLTAR los locks antes
+                        // del menú modal de TrackPopupMenu: su bucle interno
+                        // despacha mensajes en este mismo hilo y cualquier
+                        // reentrada sobre TRAY_CTX (o el store) bloquearía
+                        // (bug-hunt beta7, M-2).
+                        let snap = {
+                            let ctx = TRAY_CTX.lock().unwrap();
+                            ctx.as_ref().map(|ctx| {
+                                let (top, overlay) = {
+                                    let s = ctx.store.lock().unwrap();
+                                    (s.settings.always_on_top, s.settings.overlay_enabled)
+                                };
+                                (
+                                    ctx.ctl.mic_muted.load(Ordering::Relaxed),
+                                    ctx.ctl.deafened.load(Ordering::Relaxed),
+                                    ctx.ctl.ringing.load(Ordering::Relaxed),
+                                    ctx.ctl.in_call.load(Ordering::Relaxed),
+                                    top,
+                                    overlay,
+                                )
+                            })
+                        };
+                        let Some((muted, deaf, ringing, in_call, top, overlay)) = snap else {
+                            unsafe { DestroyMenu(menu) };
+                            return 0;
                         };
                         let open_t = utf16z("Abrir WalkieRust");
-                        let mute_t = utf16z(if muted { "Activar micrófono" } else { "Silenciar micrófono" });
+                        let mute_t = utf16z(if muted {
+                            "Activar micrófono"
+                        } else {
+                            "Silenciar micrófono"
+                        });
                         let deaf_t = utf16z(if deaf { "Volver a oír" } else { "Ensordecer" });
                         let top_t = utf16z("Siempre encima");
                         let ov_t = utf16z("Overlay sobre el juego");
                         unsafe {
                             AppendMenuW(menu, MF_STRING, CMD_SHOW, open_t.as_ptr());
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
-                            AppendMenuW(menu, MF_STRING | if muted { MF_CHECKED } else { 0 }, CMD_MUTE, mute_t.as_ptr());
-                            AppendMenuW(menu, MF_STRING | if deaf { MF_CHECKED } else { 0 }, CMD_DEAFEN, deaf_t.as_ptr());
-                            AppendMenuW(menu, MF_STRING | if top { MF_CHECKED } else { 0 }, CMD_TOPMOST, top_t.as_ptr());
-                            AppendMenuW(menu, MF_STRING | if overlay { MF_CHECKED } else { 0 }, CMD_OVERLAY, ov_t.as_ptr());
+                            AppendMenuW(
+                                menu,
+                                MF_STRING | if muted { MF_CHECKED } else { 0 },
+                                CMD_MUTE,
+                                mute_t.as_ptr(),
+                            );
+                            AppendMenuW(
+                                menu,
+                                MF_STRING | if deaf { MF_CHECKED } else { 0 },
+                                CMD_DEAFEN,
+                                deaf_t.as_ptr(),
+                            );
+                            AppendMenuW(
+                                menu,
+                                MF_STRING | if top { MF_CHECKED } else { 0 },
+                                CMD_TOPMOST,
+                                top_t.as_ptr(),
+                            );
+                            AppendMenuW(
+                                menu,
+                                MF_STRING | if overlay { MF_CHECKED } else { 0 },
+                                CMD_OVERLAY,
+                                ov_t.as_ptr(),
+                            );
                             AppendMenuW(menu, MF_SEPARATOR, 0, null());
                             if ringing {
                                 let ans_t = utf16z("Contestar");
                                 let rej_t = utf16z("Rechazar");
-                                AppendMenuW(menu, MF_STRING | MF_CHECKED, CMD_ANSWER, ans_t.as_ptr());
+                                AppendMenuW(
+                                    menu,
+                                    MF_STRING | MF_CHECKED,
+                                    CMD_ANSWER,
+                                    ans_t.as_ptr(),
+                                );
                                 AppendMenuW(menu, MF_STRING, CMD_REJECT, rej_t.as_ptr());
                             }
                             if in_call {
@@ -405,7 +467,15 @@ mod win {
                             let mut pt = Point { x: 0, y: 0 };
                             GetCursorPos(&mut pt);
                             SetForegroundWindow(hwnd);
-                            TrackPopupMenu(menu, TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON, pt.x, pt.y, 0, hwnd, null());
+                            TrackPopupMenu(
+                                menu,
+                                TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+                                pt.x,
+                                pt.y,
+                                0,
+                                hwnd,
+                                null(),
+                            );
                             DestroyMenu(menu);
                         }
                     }
@@ -529,7 +599,10 @@ mod win {
         let kind = TRAY_KIND.load(Ordering::Relaxed).min(3);
         let icon = icon_for_kind(h_inst, kind);
         let mut tip = [0u16; 128];
-        for (dst, src) in tip.iter_mut().zip("WalkieRust · Voz ultra-ligera".encode_utf16()) {
+        for (dst, src) in tip
+            .iter_mut()
+            .zip("WalkieRust · Voz ultra-ligera".encode_utf16())
+        {
             *dst = src;
         }
         let nid = NotifyIconDataW {

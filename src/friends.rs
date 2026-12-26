@@ -43,7 +43,7 @@ pub struct Group {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct RecentCall {
     pub ids: Vec<String>, // EndpointId en texto (a quién se llamó, sin contar contigo)
-    pub when: u64,         // epoch-seg del final de la llamada
+    pub when: u64,        // epoch-seg del final de la llamada
 }
 
 const MAX_RECENTS: usize = 6;
@@ -164,29 +164,29 @@ pub struct Stored {
     pub recent: Vec<RecentCall>, // últimas llamadas (solo a quién y cuándo)
     // Beta 6 QoL
     #[serde(default)]
-    pub always_on_top: bool,   // ventana siempre encima (Win32 topmost)
+    pub always_on_top: bool, // ventana siempre encima (Win32 topmost)
     #[serde(default)]
-    pub gaming_mode: bool,     // modo juego: encima + overlay + compacto + avisos fuera
+    pub gaming_mode: bool, // modo juego: encima + overlay + compacto + avisos fuera
     #[serde(default)]
-    pub show_advanced: bool,   // ajustes: mostrar opciones avanzadas
+    pub show_advanced: bool, // ajustes: mostrar opciones avanzadas
     #[serde(default)]
-    pub first_run_done: bool,  // guía de primera vez ya vista
+    pub first_run_done: bool, // guía de primera vez ya vista
     #[serde(default)]
     pub presets: Vec<NamedPreset>, // presets de audio con nombre
     #[serde(default)]
-    pub ov_corner: u8,        // overlay: 0 sup-izq, 1 sup-der, 2 inf-izq, 3 inf-der
+    pub ov_corner: u8, // overlay: 0 sup-izq, 1 sup-der, 2 inf-izq, 3 inf-der
     #[serde(default = "def_ov_alpha")]
-    pub ov_alpha: u8,         // 40..255
+    pub ov_alpha: u8, // 40..255
     #[serde(default = "def_ov_scale")]
-    pub ov_scale: u8,         // 0 pequeño, 1 normal, 2 grande
+    pub ov_scale: u8, // 0 pequeño, 1 normal, 2 grande
     #[serde(default)]
-    pub ov_monitor: u8,       // 0 primario, 1 secundario (si existe)
+    pub ov_monitor: u8, // 0 primario, 1 secundario (si existe)
     #[serde(default = "def_true")]
     pub ov_show_ping: bool,
     #[serde(default = "def_true")]
     pub ov_show_names: bool,
     #[serde(default)]
-    pub ov_autohide: bool,    // ocultar solo cuando nadie habla
+    pub ov_autohide: bool, // ocultar solo cuando nadie habla
 }
 
 fn def_chat_width() -> f32 {
@@ -335,7 +335,8 @@ impl Store {
                 Ok(text) => match serde_json::from_str::<Store>(&text) {
                     Ok(s) => return (s, None),
                     Err(e) => {
-                        let backup_name = format!("amigos.json.corrupto-{}", log::ymd_hms(log::now_secs()));
+                        let backup_name =
+                            format!("amigos.json.corrupto-{}", log::ymd_hms(log::now_secs()));
                         let backup = dir.join(&backup_name);
                         let _ = std::fs::rename(&json_path, &backup);
                         let msg = format!(
@@ -376,9 +377,7 @@ impl Store {
 
     pub fn save(&self) -> anyhow::Result<()> {
         #[cfg(test)]
-        {
-            return Ok(());
-        }
+        return Ok(()); // en tests nunca se escribe el almacén real
         #[cfg(not(test))]
         self.save_to_dir(&data_dir())
     }
@@ -419,7 +418,8 @@ impl Store {
     /// con cada amigo, así que el índice de la fila sigue siendo válido.
     pub fn sort_friends(&mut self) {
         self.friends.sort_by(|a, b| {
-            b.fav.cmp(&a.fav)
+            b.fav
+                .cmp(&a.fav)
                 .then(b.last_seen.cmp(&a.last_seen))
                 .then(a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
@@ -497,8 +497,13 @@ pub fn settings_sections(query: &str) -> [bool; 7] {
     let mut out = [false; 7];
     for (i, keys) in SETTINGS_SECTIONS.iter().enumerate() {
         // normalizar keywords igual que la consulta
-        let norm: String = keys.replace(['á', 'é', 'í', 'ó', 'ú'], "").replace('ñ', "n");
-        if norm.split_whitespace().any(|k| k.contains(&q) || q.contains(k)) {
+        let norm: String = keys
+            .replace(['á', 'é', 'í', 'ó', 'ú'], "")
+            .replace('ñ', "n");
+        if norm
+            .split_whitespace()
+            .any(|k| k.contains(&q) || q.contains(k))
+        {
             out[i] = true;
         }
     }
@@ -590,7 +595,10 @@ impl Store {
     }
 
     /// Importa una copia de seguridad: hace respaldo `.bak` de lo actual antes de sobrescribir.
-    pub fn import_backup_from(path: &Path, target_dir: &Path) -> anyhow::Result<(Store, SecretKey)> {
+    pub fn import_backup_from(
+        path: &Path,
+        target_dir: &Path,
+    ) -> anyhow::Result<(Store, SecretKey)> {
         let text = std::fs::read_to_string(path)?;
         let parsed: BackupFile = serde_json::from_str(&text)
             .map_err(|e| anyhow::anyhow!("backup dañado o formato desconocido: {e}"))?;
@@ -604,11 +612,17 @@ impl Store {
         let stamp = log::ymd_hms(log::now_secs());
         let old_json = target_dir.join("amigos.json");
         if old_json.exists() {
-            let _ = std::fs::copy(&old_json, target_dir.join(format!("amigos.json.bak-{stamp}")));
+            let _ = std::fs::copy(
+                &old_json,
+                target_dir.join(format!("amigos.json.bak-{stamp}")),
+            );
         }
         let old_key = target_dir.join("identidad.key");
         if old_key.exists() {
-            let _ = std::fs::copy(&old_key, target_dir.join(format!("identidad.key.bak-{stamp}")));
+            let _ = std::fs::copy(
+                &old_key,
+                target_dir.join(format!("identidad.key.bak-{stamp}")),
+            );
         }
         parsed.store.save_to_dir(target_dir)?;
         save_key_to_dir(target_dir, &key)?;
@@ -621,7 +635,8 @@ mod tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("walkierust_test_{tag}_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("walkierust_test_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -635,7 +650,11 @@ mod tests {
         s.push_recent(vec![id_a.clone()]);
         s.push_recent(vec![id_b.clone()]);
         assert_eq!(s.settings.recent.len(), 2);
-        assert_eq!(s.settings.recent[0].ids, vec![id_b.clone()], "la más reciente arriba");
+        assert_eq!(
+            s.settings.recent[0].ids,
+            vec![id_b.clone()],
+            "la más reciente arriba"
+        );
         // repetir a la misma gente refresca, no duplica
         s.push_recent(vec![id_b.clone()]);
         assert_eq!(s.settings.recent.len(), 2, "misma gente no se duplica");
@@ -644,7 +663,11 @@ mod tests {
         assert_eq!(s.settings.recent.len(), 3);
         // ...y el mismo conjunto en otro orden no vuelve a duplicarse
         s.push_recent(vec![id_b.clone(), id_a.clone()]);
-        assert_eq!(s.settings.recent.len(), 3, "set idéntico en otro orden no se duplica");
+        assert_eq!(
+            s.settings.recent.len(),
+            3,
+            "set idéntico en otro orden no se duplica"
+        );
         // vacío no se apunta (p. ej. llamada que nadie contestó)
         s.push_recent(Vec::new());
         assert_eq!(s.settings.recent.len(), 3);
@@ -662,9 +685,33 @@ mod tests {
         let id_a = SecretKey::generate().public().to_string();
         let id_b = SecretKey::generate().public().to_string();
         let id_c = SecretKey::generate().public().to_string();
-        s.friends.push(Friend { id: id_a.clone(), name: "Zeta".into(), volume: 1.0, muted: false, fav: false, last_seen: 100, selected: false });
-        s.friends.push(Friend { id: id_b.clone(), name: "Ana".into(), volume: 1.0, muted: false, fav: false, last_seen: 50, selected: false });
-        s.friends.push(Friend { id: id_c.clone(), name: "Berta".into(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+        s.friends.push(Friend {
+            id: id_a.clone(),
+            name: "Zeta".into(),
+            volume: 1.0,
+            muted: false,
+            fav: false,
+            last_seen: 100,
+            selected: false,
+        });
+        s.friends.push(Friend {
+            id: id_b.clone(),
+            name: "Ana".into(),
+            volume: 1.0,
+            muted: false,
+            fav: false,
+            last_seen: 50,
+            selected: false,
+        });
+        s.friends.push(Friend {
+            id: id_c.clone(),
+            name: "Berta".into(),
+            volume: 1.0,
+            muted: false,
+            fav: false,
+            last_seen: 0,
+            selected: false,
+        });
         s.sort_friends();
         // favoritos no, sin "visto": orden por lo más reciente y luego alfabético
         assert_eq!(s.friends[0].name, "Zeta");
@@ -679,7 +726,11 @@ mod tests {
         s.friends[0].last_seen = 0; // el favorito se queda arriba igualmente
         s.touch_friend(&c);
         assert!(s.friends[0].name == "Ana", "favorito siempre arriba");
-        assert!(s.friends.iter().position(|f| f.name == "Berta").unwrap() < s.friends.iter().position(|f| f.name == "Zeta").unwrap(), "Berta recién vista sube sobre Zeta");
+        assert!(
+            s.friends.iter().position(|f| f.name == "Berta").unwrap()
+                < s.friends.iter().position(|f| f.name == "Zeta").unwrap(),
+            "Berta recién vista sube sobre Zeta"
+        );
     }
 
     #[test]
@@ -705,19 +756,41 @@ mod tests {
         let id_b = SecretKey::generate().public().to_string();
         let id_c = SecretKey::generate().public().to_string();
         let mut s = Store::default();
-        for (id, name) in [(id_a.clone(), "Ana"), (id_b.clone(), "Berta"), (id_c.clone(), "Clara")] {
-            s.friends.push(Friend { id, name: name.to_string(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+        for (id, name) in [
+            (id_a.clone(), "Ana"),
+            (id_b.clone(), "Berta"),
+            (id_c.clone(), "Clara"),
+        ] {
+            s.friends.push(Friend {
+                id,
+                name: name.to_string(),
+                volume: 1.0,
+                muted: false,
+                fav: false,
+                last_seen: 0,
+                selected: false,
+            });
         }
-        s.groups.push(crate::friends::Group { name: "Equipo".into(), members: vec![id_a.clone(), id_b.clone()] });
+        s.groups.push(crate::friends::Group {
+            name: "Equipo".into(),
+            members: vec![id_a.clone(), id_b.clone()],
+        });
 
         // renombrar + cambiar miembros (id_c nuevo, y un id inventado se ignora)
-        assert!(s.edit_group("Equipo", "Pandilla", vec![id_a.clone(), id_c.clone(), "ESTE-NO-EXISTE".into()]));
+        assert!(s.edit_group(
+            "Equipo",
+            "Pandilla",
+            vec![id_a.clone(), id_c.clone(), "ESTE-NO-EXISTE".into()]
+        ));
         let g = s.groups.iter().find(|g| g.name == "Pandilla").unwrap();
         assert_eq!(g.members.len(), 2, "el id desconocido se ignora");
         assert!(g.members.contains(&id_c));
 
         // nombre que choca con otro grupo → rechazado
-        s.groups.push(crate::friends::Group { name: "Otro".into(), members: vec![id_a.clone()] });
+        s.groups.push(crate::friends::Group {
+            name: "Otro".into(),
+            members: vec![id_a.clone()],
+        });
         assert!(!s.edit_group("Pandilla", "Otro", vec![id_a.clone()]));
         // grupo inexistente o sin miembros válidos → rechazado
         assert!(!s.edit_group("Nada", "X", vec![id_a.clone()]));
@@ -819,7 +892,11 @@ mod tests {
         let has_backup = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .any(|e| e.file_name().to_string_lossy().starts_with("amigos.json.corrupto-"));
+            .any(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("amigos.json.corrupto-")
+            });
         assert!(has_backup);
         let _ = std::fs::remove_dir_all(&dir);
     }

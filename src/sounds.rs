@@ -76,13 +76,23 @@ impl Snd {
         self.push_blip(12_000, 440.0, 440.0);
         let mut st = self.0.lock().unwrap();
         let pos = st.pos + 12_000;
-        st.blips.push_back(Blip { start: pos, len: 12_000, f0: 660.0, f1: 660.0 });
+        st.blips.push_back(Blip {
+            start: pos,
+            len: 12_000,
+            f0: 660.0,
+            f1: 660.0,
+        });
     }
 
     fn push_blip(&self, len: usize, f0: f32, f1: f32) {
         let mut st = self.0.lock().unwrap();
         let pos = st.pos;
-        st.blips.push_back(Blip { start: pos, len, f0, f1 });
+        st.blips.push_back(Blip {
+            start: pos,
+            len,
+            f0,
+            f1,
+        });
     }
 
     /// Mezcla los sonidos en `out` (trama de 10 ms a 48 kHz) con volumen `vol` (0..1).
