@@ -160,7 +160,7 @@ pub fn run(
     refresh_friends(&ui, &store, &peers, &probes);
     refresh_groups(&ui, &store);
     refresh_recents(&ui, &store);
-    refresh_devices(&ui, &engine);
+    load_devices(&ui, &engine);
     if want_wizard {
         ui.set_wizard_step(0);
         ui.set_wizard_open(true);
@@ -1237,7 +1237,7 @@ pub fn run(
                             )));
                         });
                     }
-                    std::thread::sleep(Duration::from_millis(66)); // ~15 fps de UI
+                    std::thread::sleep(Duration::from_millis(if in_call { 66 } else { 250 }));
                 }
             })
             .unwrap();
@@ -1262,6 +1262,8 @@ pub fn run(
         .spawn(move || {
             let mut tick: u32 = 0;
             let mut was_minimized = false;
+            let mut idle_ticks: u32 = 0;
+            let mut last_flags = ui_flags(&ctl);
             let mut did_startup_trim = false;
             let mut test_quiet_ticks: u32 = 0;
             let mut last_tray_kind: u8 = 255;
@@ -1275,13 +1277,31 @@ pub fn run(
                     trim_working_set();
                 }
                 let minimized = is_window_minimized();
-                if minimized {
+                if minimized
+                    && !ctl.in_call.load(Ordering::Relaxed)
+                    && !ctl.ringing.load(Ordering::Relaxed)
+                {
                     if !was_minimized {
                         was_minimized = true;
                         trim_working_set();
                     }
+                    // El icono de la bandeja vuelve a reposo tras colgar.
+                    let kind = crate::tray::icon_kind(
+                        false,
+                        ctl.mic_muted.load(Ordering::Relaxed),
+                        false,
+                    );
+                    if kind != last_tray_kind {
+                        last_tray_kind = kind;
+                        crate::tray::set_state(kind, None);
+                    }
+                    // La red vuelve a tocar páginas: se devuelven cada minuto.
+                    idle_ticks += 1;
+                    if idle_ticks % 600 == 0 {
+                        trim_working_set();
+                    }
                     // Minimizada: no tocar la UI ni enumerar dispositivos (0 FPS de impacto).
-                    std::thread::sleep(Duration::from_millis(500));
+                    std::thread::sleep(Duration::from_millis(100));
                     continue;
                 }
                 was_minimized = false;
@@ -1320,9 +1340,10 @@ pub fn run(
                 // En reposo (sin llamada ni prueba de micro), refresco mucho más espaciado.
                 if !need_fast && errs.is_empty() && notes_empty && !check_devs && !refresh_due
                     && !dbg_panel_open
+                    && ui_flags(&ctl) == last_flags
                 {
                     tick = tick.wrapping_add(1);
-                    std::thread::sleep(Duration::from_millis(300));
+                    sleep_until_change(&ctl, last_flags, 300);
                     continue;
                 }
 
@@ -1389,6 +1410,7 @@ pub fn run(
                         crate::overlay::set_cfg(cfg);
                     }
                 }
+                last_flags = ui_flags(&ctl);
                 let level = if need_fast { ctl.mic_level() } else { 0.0 };
                 let peak = if test { get_f32(&ctl.mic_peak) } else { 0.0 };
                 let muted = ctl.mic_muted.load(Ordering::Relaxed);
@@ -1459,7 +1481,7 @@ pub fn run(
                     // Solo refrescar lista de dispositivos en Ajustes o en llamada
                     // (panel de conmutación rápida, Beta 6 QoL) y si cambió.
                     if check_devs && (ui.get_screen() == 2 || ui.get_in_call()) {
-                        refresh_devices_if_changed(&ui, &engine, &dev_cache);
+                        load_devices_cached(&ui, &engine, Some(dev_cache.clone()));
                     }
                 });
                 // Beta 0.11 · Modo Debug: período real de este ciclo al anillo
@@ -1474,7 +1496,7 @@ pub fn run(
                         });
                     }
                 }
-                std::thread::sleep(Duration::from_millis(if need_fast { 120 } else { 250 }));
+                sleep_until_change(&ctl, last_flags, if need_fast { 120 } else { 250 });
             }
         })
         .unwrap();
@@ -1526,6 +1548,19 @@ pub fn run(
 
     if let Err(e) = ui.run() {
         crate::log::error(&format!("interfaz: {e:#}"));
+    }
+}
+
+/// Estados que un botón o atajo cambia y la interfaz debe reflejar ya.
+fn ui_flags(ctl: &crate::audio::Ctl) -> [bool; 4] {
+    [&ctl.mic_muted, &ctl.deafened, &ctl.ptt, &ctl.test].map(|f| f.load(Ordering::Relaxed))
+}
+
+/// Duerme hasta `max_ms`, pero despierta en ~15 ms si cambia un estado.
+fn sleep_until_change(ctl: &crate::audio::Ctl, seen: [bool; 4], max_ms: u64) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(max_ms) && ui_flags(ctl) == seen {
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -2119,30 +2154,50 @@ fn refresh_devices(ui: &MainWindow, engine: &Arc<Engine>) {
     ui.set_out_name(format_dev_label(&engine.current_output(), false).into());
 }
 
-fn refresh_devices_if_changed(
-    ui: &MainWindow,
-    engine: &Arc<Engine>,
-    cache: &Arc<Mutex<(Vec<String>, Vec<String>)>>,
-) {
-    let mut ins = vec!["Predeterminado".to_string()];
-    ins.extend(Engine::list_inputs());
-    let mut outs = vec!["Predeterminado".to_string()];
-    outs.extend(Engine::list_outputs());
-    let mut c = cache.lock().unwrap();
-    if c.0 != ins {
-        c.0 = ins.clone();
-        ui.set_devices_in(ModelRc::new(VecModel::from(
-            ins.into_iter().map(SharedString::from).collect::<Vec<_>>(),
-        )));
-    }
-    if c.1 != outs {
-        c.1 = outs.clone();
-        ui.set_devices_out(ModelRc::new(VecModel::from(
-            outs.into_iter().map(SharedString::from).collect::<Vec<_>>(),
-        )));
-    }
-    ui.set_in_name(format_dev_label(&engine.current_input(), true).into());
-    ui.set_out_name(format_dev_label(&engine.current_output(), false).into());
+/// Enumerar dispositivos tarda (WASAPI): se hace fuera del hilo de la interfaz.
+fn load_devices(ui: &MainWindow, engine: &Arc<Engine>) {
+    load_devices_cached(ui, engine, None);
+}
+
+type DevCache = Arc<Mutex<(Vec<String>, Vec<String>)>>;
+
+fn load_devices_cached(ui: &MainWindow, engine: &Arc<Engine>, cache: Option<DevCache>) {
+    let weak = ui.as_weak();
+    let engine = engine.clone();
+    let _ = std::thread::Builder::new()
+        .name("dispositivos".into())
+        .spawn(move || {
+            let mut ins = vec!["Predeterminado".to_string()];
+            ins.extend(Engine::list_inputs());
+            let mut outs = vec!["Predeterminado".to_string()];
+            outs.extend(Engine::list_outputs());
+            let in_name = format_dev_label(&engine.current_input(), true);
+            let out_name = format_dev_label(&engine.current_output(), false);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(ui) = weak.upgrade() else { return };
+                // Solo se reemplaza la lista si cambió (no cierra desplegables).
+                let (mut set_in, mut set_out) = (true, true);
+                if let Some(cache) = cache {
+                    let mut c = cache.lock().unwrap();
+                    set_in = c.0 != ins;
+                    set_out = c.1 != outs;
+                    *c = (ins.clone(), outs.clone());
+                }
+                let model = |v: Vec<String>| {
+                    ModelRc::new(VecModel::from(
+                        v.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                    ))
+                };
+                if set_in {
+                    ui.set_devices_in(model(ins));
+                }
+                if set_out {
+                    ui.set_devices_out(model(outs));
+                }
+                ui.set_in_name(in_name.into());
+                ui.set_out_name(out_name.into());
+            });
+        });
 }
 
 #[cfg(windows)]
@@ -2196,7 +2251,8 @@ fn is_window_minimized() -> bool {
         hwnd = search.found;
         CACHED_HWND.store(hwnd, Ordering::Relaxed);
     }
-    hwnd != 0 && unsafe { IsIconic(hwnd) } != 0
+    // Escondida en la bandeja cuenta igual que minimizada.
+    hwnd != 0 && unsafe { IsIconic(hwnd) != 0 || IsWindowVisible(hwnd) == 0 }
 }
 
 #[cfg(not(windows))]

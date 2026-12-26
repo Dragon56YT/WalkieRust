@@ -27,6 +27,12 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 /// largos se descartaban en silencio en el receptor (bug-hunt beta7, A-1).
 pub const MAX_UNI_MSG: usize = 8200;
 
+#[cfg(test)]
+fn test_lookup() -> &'static iroh::address_lookup::memory::MemoryLookup {
+    static L: OnceLock<iroh::address_lookup::memory::MemoryLookup> = OnceLock::new();
+    L.get_or_init(Default::default)
+}
+
 /// Origen monotónico único compartido por `ping_loop` y `conn_task`.
 fn epoch_us() -> u64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -76,12 +82,22 @@ impl Net {
         if let Ok(idle) = IdleTimeout::try_from(Duration::from_secs(15)) {
             qcfg_builder = qcfg_builder.max_idle_timeout(Some(idle));
         }
-        let endpoint = Endpoint::builder(presets::N0)
+        // Las pruebas usan solo la red local (sin repetidores ni DNS): así no
+        // fallan por culpa de internet en GitHub Actions.
+        #[cfg(test)]
+        let base = Endpoint::builder(presets::Minimal)
+            .relay_mode(iroh::RelayMode::Disabled)
+            .address_lookup(test_lookup().clone());
+        #[cfg(not(test))]
+        let base = Endpoint::builder(presets::N0);
+        let endpoint = base
             .secret_key(key)
             .alpns(vec![ALPN.to_vec()])
             .transport_config(qcfg_builder.build())
             .bind()
             .await?;
+        #[cfg(test)]
+        test_lookup().add_endpoint_info(endpoint.addr());
         // Conecta a los repetidores en segundo plano: arranque instantáneo.
         let ep_bg = endpoint.clone();
         tokio::spawn(async move {

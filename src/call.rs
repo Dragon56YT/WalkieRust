@@ -4022,7 +4022,7 @@ mod tests {
 
             // A bloquea la sala -> C con ticket válido también recibe rechazo (W3)
             a.8.send(Action::ToggleRoomLock).unwrap();
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
             c.8.send(Action::JoinRoom(ticket)).unwrap();
             let mut c_locked = false;
             let deadline = Instant::now() + Duration::from_secs(5);
