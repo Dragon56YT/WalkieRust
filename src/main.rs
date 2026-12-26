@@ -25,6 +25,7 @@ mod spsc;
 mod state;
 mod tray;
 mod ui;
+mod update; // auto-actualización desde GitHub Releases
 mod video; // Beta 0.11 · Fase 4: transporte de vídeo (pantalla/cámara)
 mod xfer;
 
@@ -43,6 +44,10 @@ fn main() {
     // instancia única (evitar abrir la app dos veces por accidente).
     let args: Vec<String> = std::env::args().collect();
     let deep_link = deeplink::parse_walkie_url(&args);
+    // Recién actualizada: dar tiempo a que la versión anterior termine.
+    if args.iter().any(|a| a == "--actualizado") {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
     if deep_link.is_none() && !deeplink::single_instance() {
         // ya estaba abierta: su ventana vuelve al frente y nosotros salimos.
         std::process::exit(0);
@@ -247,11 +252,13 @@ fn main() {
     }
 
     overlay::start();
+    update::start();
 
     ui::run(store, peers, recon, probes, engine, act_tx, ui_rx, errs_rx);
     // Cierre limpio: pedir a la lógica que mande Q1 y esperar hasta 450 ms.
     let _ = act_tx_shutdown.send(msg::Action::Shutdown);
     let _ = shutdown_rx.recv_timeout(std::time::Duration::from_millis(450));
     log::info("WalkieRust cerrado");
+    update::relaunch_if_installed();
     std::process::exit(0);
 }

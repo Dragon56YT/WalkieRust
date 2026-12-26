@@ -1479,6 +1479,51 @@ pub fn run(
         })
         .unwrap();
 
+    // Auto-actualización: recién abierta y sin hacer nada → se instala sola;
+    // si llega más tarde o hay llamada, se pregunta.
+    let update_timer = slint::Timer::default();
+    {
+        fn apply(ui: &MainWindow) {
+            match crate::update::install() {
+                Ok(()) => {
+                    let _ = slint::quit_event_loop();
+                }
+                Err(e) => {
+                    crate::log::error(&format!("actualización: {e}"));
+                    ui.set_update_version("".into());
+                }
+            }
+        }
+        let weak = ui.as_weak();
+        ui.on_apply_update(move || {
+            if let Some(ui) = weak.upgrade() {
+                apply(&ui);
+            }
+        });
+        let weak = ui.as_weak();
+        let opened = std::time::Instant::now();
+        let mut seen = false;
+        update_timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(500),
+            move || {
+                let (Some(ui), false) = (weak.upgrade(), seen) else {
+                    return;
+                };
+                let Some(version) = crate::update::ready_version() else {
+                    return;
+                };
+                seen = true;
+                let busy = ui.get_in_call() || ui.get_incoming() || ui.get_screen() == 1;
+                if opened.elapsed() < std::time::Duration::from_secs(20) && !busy {
+                    apply(&ui);
+                } else {
+                    ui.set_update_version(version.into());
+                }
+            },
+        );
+    }
+
     if let Err(e) = ui.run() {
         crate::log::error(&format!("interfaz: {e:#}"));
     }
