@@ -259,6 +259,7 @@ mod win {
     const SPI_GETWORKAREA: u32 = 0x0030;
 
     #[repr(C)]
+    #[derive(Clone, Copy)]
     struct Rect {
         left: i32,
         top: i32,
@@ -427,25 +428,21 @@ mod win {
         }
         // Buscar un monitor que NO sea el primario (contiene el origen 0,0).
         struct Ctx {
-            primary: (i32, i32, i32, i32),
             other: Option<(i32, i32, i32, i32)>,
         }
         extern "system" fn mon_cb(_h: isize, _dc: isize, rc: *mut Rect, lp: isize) -> i32 {
             let ctx = unsafe { &mut *(lp as *mut Ctx) };
             let r = unsafe { *rc };
             let cur = (r.left, r.top, r.right, r.bottom);
-            let p = ctx.primary;
-            // el primario es el que contiene (0,0); los demás son "secundarios"
-            let is_primary = p.0 <= 0 && p.1 <= 0 && cur.0 <= 8 && cur.1 <= 8;
+            // En Windows el monitor primario siempre empieza en (0,0); un
+            // secundario a la izquierda o arriba tiene coordenadas negativas.
+            let is_primary = cur.0 == 0 && cur.1 == 0;
             if !is_primary && ctx.other.is_none() {
                 ctx.other = Some(cur);
             }
             1 // seguir
         }
-        let mut ctx = Ctx {
-            primary: (primary.left, primary.top, primary.right, primary.bottom),
-            other: None,
-        };
+        let mut ctx = Ctx { other: None };
         unsafe {
             EnumDisplayMonitors(0, null(), mon_cb, &mut ctx as *mut Ctx as isize);
         }
@@ -662,7 +659,7 @@ mod win {
             lpsz_class_name: cls.as_ptr(),
         };
         unsafe { RegisterClassW(&wc) };
-        let (w0, h0) = overlay_size(1, 1);
+        let (w0, h0, _) = overlay_size(1, 1);
         let mon0 = monitor_work_area(0);
         let (x0, y0) = overlay_position(mon0, 0, w0, h0);
         let hwnd = unsafe {

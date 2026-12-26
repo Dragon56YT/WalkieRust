@@ -69,10 +69,10 @@ mod win {
     }
 
     fn set_sz(hkey: isize, value_name: Option<&str>, data: &str) -> bool {
-        let name_ptr = match value_name {
-            Some(n) => wide(n).as_ptr(),
-            None => std::ptr::null(),
-        };
+        // El búfer del nombre debe vivir hasta después de RegSetValueExW: con
+        // `wide(n).as_ptr()` directo el puntero quedaba colgando.
+        let name = value_name.map(wide);
+        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
         let mut buf: Vec<u16> = data.encode_utf16().collect();
         buf.push(0);
         let bytes = buf.len() * 2;

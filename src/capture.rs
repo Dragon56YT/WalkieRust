@@ -717,7 +717,6 @@ mod platform {
             .name("cap-gdi".into())
             .stack_size(384 * 1024)
             .spawn(move || {
-                let t0 = Instant::now();
                 let mut next = Instant::now();
                 loop {
                     if ctl.stopped() {

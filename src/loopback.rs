@@ -108,53 +108,47 @@ fn encode_loop(
             }
             return;
         }
-        match rx.recv_timeout(Duration::from_millis(200)) {
-            Ok(s) => {
-                res.push(s, |o| {
-                    if have < chunk.len() {
-                        chunk[have] = o;
-                        have += 1;
-                    }
-                });
-            }
+        let first = match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(s) => s,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                 // el loopback murió (dispositivo fuera, sesión cerrada)
                 if was_sending {
                     send_all(&peers, encode_desk_end(seq.wrapping_sub(1)).to_vec());
                 }
+                STATS.active.store(false, Ordering::Relaxed);
                 return;
             }
-        }
-        // drenar todo lo acumulado sin bloquearse
-        while let Ok(s) = rx.try_recv() {
+        };
+        // Drenar lo acumulado sin bloquearse, codificando CADA trama completa:
+        // antes todo lo que pasaba de la primera trama se descartaba (cortes).
+        let mut next = Some(first);
+        while let Some(s) = next {
             res.push(s, |o| {
+                chunk[have] = o;
+                have += 1;
                 if have < chunk.len() {
-                    chunk[have] = o;
-                    have += 1;
+                    return;
+                }
+                have = 0;
+                let e = enc.get_or_insert_with(|| {
+                    let mut e = OpusEncoder::new(RATE as i32, 1, Application::Audio)
+                        .expect("opus encoder escritorio");
+                    e.bitrate_bps = 96_000; // música: perfil Audio
+                    e.complexity = 5;
+                    e.use_inband_fec = true;
+                    e.packet_loss_perc = 5;
+                    e
+                });
+                if let Ok(n) = e.encode(&chunk, chunk.len(), &mut opus_out) {
+                    let len = encode_desk_into(&mut pkt, seq, &opus_out[..n]);
+                    seq = seq.wrapping_add(1);
+                    STATS.tx_frames.fetch_add(1, Ordering::Relaxed);
+                    send_all(&peers, pkt[..len].to_vec());
+                    was_sending = true;
                 }
             });
-        }
-        if have < chunk.len() {
-            continue;
-        }
-        have = 0;
-        let e = enc.get_or_insert_with(|| {
-            let mut e = OpusEncoder::new(RATE as i32, 1, Application::Audio)
-                .expect("opus encoder escritorio");
-            e.bitrate_bps = 96_000; // música: perfil Audio
-            e.complexity = 5;
-            e.use_inband_fec = true;
-            e.packet_loss_perc = 5;
-            e
-        });
-        if let Ok(n) = e.encode(&chunk, chunk.len(), &mut opus_out) {
-            let len = encode_desk_into(&mut pkt, seq, &opus_out[..n]);
-            seq = seq.wrapping_add(1);
-            STATS.tx_frames.fetch_add(1, Ordering::Relaxed);
-            let bytes = pkt[..len].to_vec();
-            send_all(&peers, bytes);
-            was_sending = true;
+            next = rx.try_recv().ok();
         }
     }
 }
@@ -307,7 +301,7 @@ mod platform {
         ) -> HResult,
         get_device_period: Vfn,
         start: unsafe extern "system" fn(this: *mut std::ffi::c_void) -> HResult,
-        stop: Vfn,
+        stop: unsafe extern "system" fn(this: *mut std::ffi::c_void) -> HResult,
         reset: Vfn,
         set_event_handle: Vfn,
         get_service: unsafe extern "system" fn(
@@ -527,8 +521,9 @@ mod platform {
         let channels = fmt_copy.channels.max(1) as usize;
         let bits = fmt_copy.bits as usize;
         let tag = fmt_copy.tag;
+        let rate_hz = fmt_copy.rate;
         log::info(&format!(
-            "escritorio: loopback {} Hz, {channels} canales, {bits} bits (tag {tag:#x})"
+            "escritorio: loopback {rate_hz} Hz, {channels} canales, {bits} bits (tag {tag:#x})"
         ));
         crate::diag::event(&format!(
             "WASAPI loopback: {} Hz {channels}ch {bits}b",
@@ -573,7 +568,7 @@ mod platform {
                 } else if bits == 16 {
                     let s = unsafe { std::slice::from_raw_parts(data as *const i16, bytes / 2) };
                     push_mono(s, channels, |v| {
-                        let _ = tx.try_send(v);
+                        let _ = tx.try_send(v / 32768.0);
                     });
                 }
             } else {

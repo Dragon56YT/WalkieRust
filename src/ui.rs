@@ -2111,16 +2111,16 @@ fn is_window_minimized() -> bool {
         fn IsWindow(hwnd: isize) -> i32;
         fn IsIconic(hwnd: isize) -> i32;
         fn GetWindowTextLengthW(hwnd: isize) -> i32;
-        fn GetWindowLongW(hwnd: isize, index: i32) -> isize;
+        fn GetWindowLongW(hwnd: isize, index: i32) -> i32;
     }
     // GWL_EXSTYLE; ventana herramienta = overlay (se debe IGNORAR al buscar
     // la ventana principal, bug-hunt beta7 A-2).
     const GWL_EXSTYLE: i32 = -16;
-    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
     #[inline]
     fn is_tool_window(hwnd: isize) -> bool {
-        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }
-        &WS_EX_TOOLWINDOW != 0
+        let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) };
+        ex_style & WS_EX_TOOLWINDOW != 0
     }
     static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
     let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);
