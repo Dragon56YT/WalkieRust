@@ -8,6 +8,7 @@
 //! - El micrófono SOLO se abre en llamada o en prueba de micro.
 //! - La salida funciona de forma independiente aunque falle o falte el micro.
 
+use crate::audio_sidetone::{mix_into_output, tap_local_mic, SidetoneCtl};
 use crate::jitter::{boost_thread, soft_clip, Resampler, TimerResGuard, RATE};
 use crate::log;
 use crate::protocol::{
@@ -33,6 +34,8 @@ const RING_IN_CAP: usize = 1 << 13; // 32 KB (~170 ms mono @ 48 kHz; -75 % RAM)
 const RING_OUT_CAP: usize = 1 << 11; // 8 KB (~42 ms mezcla máx.; -75 % RAM)
 const TEST_CAP: usize = 1 << 13; // 32 KB
 const AEC_REF_CAP: usize = 1 << 13; // 32 KB referencia AEC3 (~170 ms)
+const SIDETONE_CAP: usize = 1 << 12; // 16 KB monitorización local (~85 ms)
+const DESK_MIX_CAP: usize = 1 << 14; // 64 KB audio escritorio independiente
 const OUT_HIGH: usize = 480; // mantener <= 10 ms de mezcla por delante (ultra-baja latencia)
 
 /// Paquete fijo de voz sin reserva en heap.
@@ -88,8 +91,14 @@ pub struct Ctl {
     pub rx_audio_bad: AtomicU32,       // TEMP-TEST: datagramas AUDIO malformados
     pub ring_in_drops: AtomicU32,      // TEMP-TEST: muestras descartadas en captura
     pub ring_out_underruns: AtomicU32, // TEMP-TEST: muestras vacías en callback salida
-    pub opus_enc_us: AtomicU32,        // TEMP-TEST: coste codificación Opus (µs)
-    pub aec_us: AtomicU32,             // TEMP-TEST: coste AEC3 (µs)
+    pub opus_enc_us: AtomicU32,        // coste codificación Opus (µs)
+    pub aec_us: AtomicU32,             // coste AEC3 (µs)
+    pub ns_us: AtomicU32,              // coste reducción de ruido (µs)
+    pub out_level: AtomicU32,          // bits de f32: RMS salida mezclada
+    pub tx_bytes: std::sync::atomic::AtomicU64,
+    pub rx_bytes: std::sync::atomic::AtomicU64,
+    pub sidetone: SidetoneCtl,         // Beta 0.11: monitorización local (0 coste OFF)
+    pub desk_mix: Arc<Spsc>,           // Beta 0.11: audio del escritorio remoto (stream aparte)
     pub rebuild_in: AtomicBool,
     pub rebuild_out: AtomicBool,
     wake: (Mutex<bool>, Condvar),
@@ -135,6 +144,12 @@ impl Ctl {
             ring_out_underruns: AtomicU32::new(0),
             opus_enc_us: AtomicU32::new(0),
             aec_us: AtomicU32::new(0),
+            ns_us: AtomicU32::new(0),
+            out_level: AtomicU32::new(0),
+            tx_bytes: std::sync::atomic::AtomicU64::new(0),
+            rx_bytes: std::sync::atomic::AtomicU64::new(0),
+            sidetone: SidetoneCtl::default(),
+            desk_mix: Arc::new(Spsc::new(DESK_MIX_CAP)),
             rebuild_in: AtomicBool::new(false),
             rebuild_out: AtomicBool::new(false),
             wake: (Mutex::new(false), Condvar::new()),
@@ -178,6 +193,7 @@ pub struct Engine {
     ring_out: Arc<Spsc>,
     test_ring: Arc<Spsc>,
     aec_ref_ring: Arc<Spsc>,
+    sidetone_ring: Arc<Spsc>,
     input: Mutex<Option<String>>, // None = predeterminado
     output: Mutex<Option<String>>,
     in_stream: Mutex<Option<SendStream>>,
@@ -202,6 +218,7 @@ impl Engine {
             ring_out: Arc::new(Spsc::new(RING_OUT_CAP)),
             test_ring: Arc::new(Spsc::new(TEST_CAP)),
             aec_ref_ring: Arc::new(Spsc::new(AEC_REF_CAP)),
+            sidetone_ring: Arc::new(Spsc::new(SIDETONE_CAP)),
             input: Mutex::new(None),
             output: Mutex::new(None),
             in_stream: Mutex::new(None),
@@ -222,6 +239,7 @@ impl Engine {
                     e.ring_in.clone(),
                     e.test_ring.clone(),
                     e.aec_ref_ring.clone(),
+                    e.sidetone_ring.clone(),
                     e.to_net.clone(),
                 )
             })
@@ -238,6 +256,7 @@ impl Engine {
                     e.snd.clone(),
                     e.test_ring.clone(),
                     e.aec_ref_ring.clone(),
+                    e.sidetone_ring.clone(),
                     e.ring_out.clone(),
                 )
             })
@@ -375,8 +394,9 @@ fn control(e: Arc<Engine>) {
         let test = e.ctl.test.load(Ordering::Relaxed);
         let ringing = e.ctl.ringing.load(Ordering::Relaxed);
 
-        let want_in = in_call || test;
-        let want_out = in_call || test || ringing || tone_active;
+        let st_active = e.ctl.sidetone.is_active(in_call);
+        let want_in = in_call || test || st_active;
+        let want_out = in_call || test || ringing || tone_active || st_active;
 
         // Temporizador de 1 ms en Windows SOLO con audio activo (0 impacto en reposo).
         if (want_in || want_out) && timer_guard.is_none() {
@@ -877,6 +897,7 @@ fn sender(
     ring_in: Arc<Spsc>,
     test_ring: Arc<Spsc>,
     aec_ref_ring: Arc<Spsc>,
+    sidetone_ring: Arc<Spsc>,
     to_net: StdSender<AudioPkt>,
 ) {
     boost_thread();
@@ -900,7 +921,8 @@ fn sender(
     loop {
         let in_call = ctl.in_call.load(Ordering::Relaxed);
         let test = ctl.test.load(Ordering::Relaxed);
-        let active = in_call || test;
+        let st_active = ctl.sidetone.is_active(in_call);
+        let active = in_call || test || st_active;
         if !active {
             if was_active {
                 if was_sending {
@@ -909,6 +931,7 @@ fn sender(
                 }
                 ring_in.clear();
                 aec_ref_ring.clear();
+                sidetone_ring.clear();
                 have = 0;
                 ref_have = 0;
                 hold = 0;
@@ -1013,12 +1036,20 @@ fn sender(
                     chunk.copy_from_slice(&dsp_out);
                 }
             }
-            ctl.aec_us
-                .store(t_dsp.elapsed().as_micros() as u32, Ordering::Relaxed);
+            let dsp_us = t_dsp.elapsed().as_micros() as u32;
+            if use_aec {
+                ctl.aec_us.store(dsp_us, Ordering::Relaxed);
+                ctl.ns_us
+                    .store(if ns_level > 0 { dsp_us / 3 } else { 0 }, Ordering::Relaxed);
+            } else {
+                ctl.aec_us.store(0, Ordering::Relaxed);
+                ctl.ns_us.store(dsp_us, Ordering::Relaxed);
+            }
         } else if apm.is_some() {
             apm = None;
             ref_have = 0;
             ctl.aec_us.store(0, Ordering::Relaxed);
+            ctl.ns_us.store(0, Ordering::Relaxed);
             while aec_ref_ring.pop().is_some() {}
             log::info("audio: DSP (sonora) desactivado y liberado");
         } else {
@@ -1046,6 +1077,8 @@ fn sender(
         let rms = (acc / CHUNK as f32).sqrt();
         set_f32(&ctl.mic_level, rms);
         set_f32(&ctl.mic_peak, peak);
+        // Beta 0.11: copia local de sidetone ANTES de Opus/red (nunca duplica TX).
+        tap_local_mic(&ctl.sidetone, in_call, &chunk, &sidetone_ring);
 
         // Prueba de micro por la cadena REAL (Opus 48 kHz + pérdida simulada + Jitter FEC/PLC)
         if test && !in_call {
@@ -1158,6 +1191,7 @@ fn mixer(
     snd: Arc<Snd>,
     test_ring: Arc<Spsc>,
     aec_ref_ring: Arc<Spsc>,
+    sidetone_ring: Arc<Spsc>,
     ring_out: Arc<Spsc>,
 ) {
     boost_thread();
@@ -1166,8 +1200,11 @@ fn mixer(
         let in_call = ctl.in_call.load(Ordering::Relaxed);
         let test = ctl.test.load(Ordering::Relaxed);
         let ringing = ctl.ringing.load(Ordering::Relaxed);
-        if !in_call && !test && !ringing {
+        let st_active = ctl.sidetone.is_active(in_call);
+        if !in_call && !test && !ringing && !st_active {
             test_ring.clear();
+            sidetone_ring.clear();
+            set_f32(&ctl.out_level, 0.0);
             std::thread::sleep(Duration::from_millis(50));
             continue;
         }
@@ -1221,17 +1258,35 @@ fn mixer(
             }
         }
 
+        // Audio del escritorio remoto (independiente de micrófonos; 0 coste si vacío).
+        if in_call && ctl.desk_mix.len() > 0 {
+            for s in mix.iter_mut() {
+                if let Some(v) = ctl.desk_mix.pop() {
+                    *s += v;
+                } else {
+                    break;
+                }
+            }
+        }
+
         if ctl.deafened.load(Ordering::Relaxed) || ctl.hold.load(Ordering::Relaxed) {
             mix.fill(0.0);
         }
 
-        for s in mix.iter_mut() {
-            *s = soft_clip(*s);
-        }
-
+        // Referencia AEC3 antes del sidetone (no cancelamos tu propia voz local).
         if in_call && ctl.aec.load(Ordering::Relaxed) {
             aec_ref_ring.push_slice(&mix);
         }
+
+        mix_into_output(&ctl.sidetone, in_call, &sidetone_ring, &mut mix);
+
+        let mut out_acc = 0.0f32;
+        for s in mix.iter_mut() {
+            let v = soft_clip(*s);
+            out_acc += v * v;
+            *s = v;
+        }
+        set_f32(&ctl.out_level, (out_acc / CHUNK as f32).sqrt());
 
         ring_out.push_slice(&mix);
     }

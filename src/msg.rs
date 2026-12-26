@@ -99,6 +99,48 @@ pub enum Action {
     SetOverlayCfg(u8, u8, u8, u8, bool, bool, bool), // overlay: esquina, alpha, escala, monitor, ping, nombres, auto-ocultar
     FinishWizard,                                    // guía de primera vez: marcar vista
     RestartWizard,                                   // repetir la guía de primera vez
+    // Beta 0.11: Debug Mode, Resumen de calidad, Mic Sidetone
+    SetDebugMode(bool),
+    ResetDebugStats,
+    ExportDebugReport,
+    SetAutoCallSummary(bool),
+    RequestDebugSnapshot,
+    SetSidetone(bool),
+    SetSidetoneVol(f32),
+    SetSidetoneOnlyInCall(bool),
+    ToggleSidetoneTest,
+    // Beta 0.11: Compartir pantalla, Cámara y Audio del escritorio (14 controles + ajustes)
+    RefreshShareSources,
+    SelectShareSource(u8, usize), // kind: 0=monitor, 1=ventana, 2=región; index
+    SetShareRegion(i32, i32, u32, u32),
+    PreviewShareSource,
+    StartScreenShare,
+    PauseScreenShare,
+    ResumeScreenShare,
+    StopScreenShare,
+    SetShareRes(u8),
+    SetShareFps(u8),
+    SetShareBitrate(u32),
+    SetShareAutoQuality(bool),
+    SetShareCursor(bool),
+    SetShareAllowBg(bool),
+    SetSharePerm(u8),
+    SetDesktopAudio(bool),
+    SetDesktopAudioVol(f32),
+    ToggleDesktopAudioLocalMute,
+    RefreshCameras,
+    SelectCamera(String),
+    PreviewCamera,
+    StartCamera,
+    StopCamera,
+    SetCamRes(u8),
+    SetCamFps(u8),
+    SetCamSelfPreview(bool),
+    SetCamAllowBg(bool),
+    SetVideoLayout(u8),
+    ToggleVideoFit,
+    ToggleVideoFullscreen,
+    ToggleHideRemoteCam,
 }
 
 /// Eventos que la lógica/envío envían a la interfaz.
@@ -159,4 +201,49 @@ pub enum UiEvent {
     Probing(bool),           // sonda «¿quién está?» en marcha / terminada
     Presets(Vec<String>),    // recargar la lista de presets con nombre
     WizardOpen,              // abrir la guía de primera vez
+    // Beta 0.11: Debug Mode, Resumen de calidad, Sidetone y Multimedia
+    DebugSnapshot(crate::debug_metrics::DebugUiSnapshot),
+    DebugExported(String),
+    CallSummary(crate::debug_metrics::CallQualitySummary),
+    ShareSources {
+        monitors: Vec<String>,
+        windows: Vec<String>,
+    },
+    CameraList(Vec<String>, Vec<String>), // nombres, formatos reales
+    SharePreview {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    CameraPreview {
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    RemoteScreenFrame {
+        from_name: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    RemoteCamFrame {
+        from_name: String,
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+    },
+    MediaStatus {
+        share_live: bool,
+        share_paused: bool,
+        sharer_name: String,
+        share_warning: String,
+        cam_live: bool,
+        cam_state: String,
+        desk_audio_on: bool,
+        desk_audio_muted: bool,
+        layout: u8,
+        quality_txt: String,
+        hw_txt: String,
+        share_perm: u8,
+    },
 }

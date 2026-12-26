@@ -171,13 +171,13 @@
 
 ### Beta 0.11 (SIGUIENTE) — Screen Sharing, Audio & Diagnostics
 > Especificación íntegra de Alejandro (26/12/2026) en `PLAN.md` §«BETA 0.11 — ESPECIFICACIÓN COMPLETA»: screen sharing (pantalla/ventana/región + excluir WalkieRust de la captura), **cámara y webcam nueva**, audio del escritorio (WASAPI loopback, flujo independiente de la voz), Mic Sidetone y Debug Mode completo (activación, panel, métricas, gráficas, exportación y Call Quality Summary). Desarrollo en **7 fases**, orden estricto; condiciones de aceptación y pruebas allí definidas. *(El panel de Debug no es el «monitor de recursos» descartado: es bajo demanda, apagado por defecto y coste 0 apagado.)*
-- [ ] **Fase 1 · Debug Mode Foundation** — reutilizar `diag.rs`, conectar las métricas existentes, instrumentar las necesarias, interfaz del panel de diagnóstico
-- [ ] **Fase 2 · Mic Sidetone** — monitorización local, volumen independiente, integración con dispositivos
-- [ ] **Fase 3 · Screen & Camera Capture** — pantalla completa/ventanas/regiones + cámaras: enumeración, selección, previsualización, privacidad
-- [ ] **Fase 4 · Video Transport** — codificación, transporte P2P, decodificación, resolución/FPS/bitrate, fuentes simultáneas
-- [ ] **Fase 5 · Desktop Audio Sharing** — WASAPI loopback, transporte independiente, reproducción remota, volumen
+- [-] **Fase 1 · Debug Mode Foundation** — `diag.rs` + `debug_metrics.rs` cableados (0 coste OFF), CPU/WS/Privada/Hilos/UI Hz/Opus enc-dec/AEC/NS/Sidetone, buffer circular 180 muestras, 3 gráficas sparkline SVG, exportación `.txt` saneada y Call Quality Summary automático *(falta compilar/probar con `cargo` y Windows real)*
+- [-] **Fase 2 · Mic Sidetone** — `audio_sidetone.rs` cableado en `audio.rs` (copia local SPSC antes de Opus/red, ganancia independiente, solo en llamada, prueba previa, detección de altavoces y persistencia en `friends.rs`) *(falta compilar/probar en Windows real)*
+- [-] **Fase 3 · Screen & Camera Capture** — `capture.rs` (Win32 GDI monitor/ventana/región, cursor, exclusión WalkieRust) + `camera.rs` (Media Foundation enumeración, formatos reales, privacidad, reconexión y vista previa) *(falta compilar/probar en Windows real)*
+- [-] **Fase 4 · Video Transport** — `video_codec.rs` (PNG keyframe + delta tiles 32×32, detector NVENC/QSV/AMF, calidad adaptativa) + `media_runtime.rs` + streams uni prioridad `-20` + `RoomMediaLock` + visor receptor *(falta compilar/probar en red real)*
+- [-] **Fase 5 · Desktop Audio Sharing** — `desktop_audio.rs` (WASAPI loopback, Opus en stream uni `-15`, `desk_mix` SPSC separado en `audio.rs`, volumen y silencio independientes de la voz) *(falta compilar/probar en Windows real)*
 - [ ] **Fase 6 · Integration & Stress Testing** — llamada + vídeo + cámara + audio escritorio + Debug simultáneos
-- [ ] **Fase 7 · Final Polish** — integración CABINA, ajustes, documentación, tests, compilación Windows
+- [-] **Fase 7 · Final Polish** — integración CABINA en `ui/app.slint` y `src/ui.rs` (14 controles, modales Compartir/Cámara/Debug/Resumen, ajustes persistentes) + arreglos de Claude (`assets/send.png`, refresco ~15 ms, interruptores, cabecera 40 px, `EN AIRE`, copiar código/enlace, burbujas, guía inicial). `Cargo.toml`/`Cargo.lock` se mantienen en `0.10.0-beta7` para no romper `ci.yml --locked`.
 - [ ] Condiciones de aceptación de la especificación superadas (tabla completa en `PLAN.md`)
 
 ### Beta 0.12 — Extreme Performance

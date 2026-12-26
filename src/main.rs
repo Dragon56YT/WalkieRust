@@ -15,6 +15,7 @@ mod hotkeys;
 mod jitter;
 mod log;
 mod media_contract;
+mod media_runtime;
 mod msg;
 mod net;
 mod overlay;
@@ -24,6 +25,7 @@ mod spsc;
 mod state;
 mod tray;
 mod ui;
+mod video_codec;
 mod xfer;
 
 slint::include_modules!();
@@ -126,6 +128,20 @@ fn main() {
             .ctl
             .auto_level
             .store(s.settings.auto_level, Ordering::Relaxed);
+        engine
+            .ctl
+            .sidetone
+            .enabled
+            .store(s.settings.sidetone_enabled, Ordering::Relaxed);
+        engine
+            .ctl
+            .sidetone
+            .set_gain(s.settings.sidetone_vol.clamp(0.0, 1.0));
+        engine
+            .ctl
+            .sidetone
+            .only_in_call
+            .store(s.settings.sidetone_only_in_call, Ordering::Relaxed);
         set_f32(
             &engine.ctl.threshold,
             s.settings.threshold * s.settings.threshold * 0.25,

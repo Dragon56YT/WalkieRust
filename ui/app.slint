@@ -747,6 +747,83 @@ export component MainWindow inherits Window {
     in-out property <string> ctx-friend: "";
     // panel de conmutación rápida de audio en llamada (Beta 6)
     in-out property <bool> dev-switch-open: false;
+    // ---- Beta 0.11: Debug Mode, Resumen de calidad, Sidetone y Multimedia ----
+    in-out property <bool> debug-enabled: false;
+    in-out property <bool> debug-modal-open: false;
+    in-out property <int> debug-tab: 0; // 0 General, 1 Red, 2 Audio, 3 Vídeo
+    in-out property <bool> auto-call-summary: false;
+    in-out property <bool> summary-modal-open: false;
+    in property <string> dbg-general: "";
+    in property <string> dbg-network: "";
+    in property <string> dbg-audio: "";
+    in property <string> dbg-video: "";
+    in property <string> dbg-rtt-spark: "";
+    in property <string> dbg-cpu-spark: "";
+    in property <string> dbg-ram-spark: "";
+    in property <string> dbg-samples-txt: "0 muestras";
+    in property <string> sum-duration: "0 s";
+    in property <string> sum-peers: "—";
+    in property <string> sum-rtt: "0 ms";
+    in property <string> sum-loss: "0 %";
+    in property <string> sum-underruns: "0 / 0";
+    in property <string> sum-video: "Sin vídeo";
+    // Sidetone (monitorización local)
+    in-out property <bool> sidetone-on: false;
+    in-out property <float> sidetone-vol: 0.35;
+    in-out property <bool> sidetone-only-call: true;
+    in property <bool> sidetone-testing: false;
+    in property <bool> sidetone-speaker-warn: false;
+    // Compartir pantalla, Cámara y Audio del escritorio
+    in-out property <bool> share-modal-open: false;
+    in-out property <int> share-src-tab: 0; // 0 Pantalla, 1 Ventana, 2 Región
+    in property <[string]> share-monitors;
+    in property <[string]> share-windows;
+    in-out property <int> share-sel-idx: 0;
+    in-out property <string> share-region-x: "0";
+    in-out property <string> share-region-y: "0";
+    in-out property <string> share-region-w: "1280";
+    in-out property <string> share-region-h: "720";
+    in property <image> share-preview-img;
+    in property <bool> share-preview-ok: false;
+    in property <bool> share-live: false;
+    in property <bool> share-paused: false;
+    in property <string> sharer-name: "";
+    in property <string> share-warning: "";
+    in-out property <int> share-res: 2; // 0=480p 1=720p 2=1080p 3=1440p 4=4K
+    in-out property <int> share-fps-idx: 1; // 0=15 1=30 2=60
+    in-out property <bool> share-auto: true;
+    in-out property <bool> share-cursor: true;
+    in-out property <bool> share-allow-bg: false;
+    in-out property <int> share-perm: 0; // 0=todos 1=solo anfitrión
+    in property <string> share-quality-txt: "1080p · 30 FPS";
+    in property <string> share-hw-txt: "SW Tile/PNG";
+    in-out property <bool> desk-audio-on: false;
+    in-out property <float> desk-audio-vol: 0.85;
+    in property <bool> desk-audio-muted: false;
+    // Cámara
+    in-out property <bool> cam-modal-open: false;
+    in property <[string]> cam-devices;
+    in property <[string]> cam-formats;
+    in-out property <string> cam-selected: "Sin cámara";
+    in property <image> cam-preview-img;
+    in property <bool> cam-preview-ok: false;
+    in property <bool> cam-live: false;
+    in property <string> cam-state-txt: "apagada";
+    in-out property <int> cam-res: 1;
+    in-out property <int> cam-fps-idx: 1;
+    in-out property <bool> cam-self-preview: true;
+    in-out property <bool> cam-allow-bg: false;
+    // Visor receptor
+    in property <image> remote-screen-img;
+    in property <bool> remote-screen-ok: false;
+    in property <string> remote-screen-from: "";
+    in property <image> remote-cam-img;
+    in property <bool> remote-cam-ok: false;
+    in property <string> remote-cam-from: "";
+    in-out property <int> video-layout: 0; // 0 PiP, 1 lado a lado, 2 cam ampliada, 3 solo pantalla
+    in-out property <bool> video-fit: true;
+    in-out property <bool> video-fullscreen: false;
+    in-out property <bool> hide-remote-cam: false;
 
     // callbacks
     callback add-friend(string, string);
@@ -849,6 +926,46 @@ export component MainWindow inherits Window {
     callback edit-group-add(string);
     callback edit-group-remove(string);
     callback save-group();
+    // ---- Beta 0.11 callbacks ----
+    callback toggle-debug-mode();
+    callback reset-debug-stats();
+    callback export-debug-report();
+    callback toggle-auto-summary();
+    callback refresh-debug-snap();
+    callback toggle-sidetone();
+    callback set-sidetone-vol(float);
+    callback toggle-sidetone-only-call();
+    callback toggle-sidetone-test();
+    callback refresh-share-sources();
+    callback select-share-source(int, int);
+    callback apply-share-region(string, string, string, string);
+    callback preview-share-source();
+    callback start-screen-share();
+    callback pause-screen-share();
+    callback resume-screen-share();
+    callback stop-screen-share();
+    callback set-share-res(int);
+    callback set-share-fps(int);
+    callback toggle-share-auto();
+    callback toggle-share-cursor();
+    callback toggle-share-allow-bg();
+    callback set-share-perm(int);
+    callback toggle-desk-audio();
+    callback set-desk-audio-vol(float);
+    callback toggle-desk-audio-mute();
+    callback refresh-cameras();
+    callback select-camera(string);
+    callback preview-camera();
+    callback start-camera();
+    callback stop-camera();
+    callback set-cam-res(int);
+    callback set-cam-fps(int);
+    callback toggle-cam-self-preview();
+    callback toggle-cam-allow-bg();
+    callback cycle-video-layout();
+    callback toggle-video-fit();
+    callback toggle-video-fullscreen();
+    callback toggle-hide-remote-cam();
 
     // ========== ESTRUCTURA: FACEPLATE + RAÍL + ESCENARIO ==========
     VerticalLayout {
@@ -1360,6 +1477,74 @@ export component MainWindow inherits Window {
                             Text { width: 100%; height: 100%; text: "ENSORDECIDO — pulsa OÍR para volver a escuchar"; color: Theme.bad; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
 
+                        // ---- Beta 0.11: Barra de compartición (14 controles) y Visor receptor ----
+                        if root.in-call && (root.share-live || root.cam-live || root.remote-screen-ok || root.remote-cam-ok): Rectangle {
+                            border-radius: 10px;
+                            background: Theme.panel-2;
+                            border-width: 1px; border-color: Theme.line-2;
+                            VerticalLayout {
+                                padding: 8px; spacing: 6px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: root.share-paused ? Theme.warn : Theme.live; lit: root.share-live || root.remote-screen-ok; } }
+                                    Text {
+                                        text: root.share-live ? (root.share-paused ? "Pantalla en pausa" : "Compartiendo pantalla") :
+                                              root.remote-screen-ok ? (root.remote-screen-from + " comparte pantalla") :
+                                              ("Cámara activa (" + root.cam-state-txt + ")");
+                                        color: Theme.text; font-size: 11px; font-weight: 700;
+                                        vertical-alignment: center; horizontal-stretch: 1;
+                                        overflow: TextOverflow.elide;
+                                    }
+                                    Chip { text: root.share-quality-txt; }
+                                    if root.share-live: Btn { small: true; text: root.share-paused ? "Reanudar" : "Pausar"; ghost: true; clicked => { if root.share-paused { root.resume-screen-share(); } else { root.pause-screen-share(); } } }
+                                    if root.share-live: Btn { small: true; text: "Detener"; danger: true; clicked => { root.stop-screen-share(); } }
+                                    Btn { small: true; text: "Fuente"; ghost: true; clicked => { root.refresh-share-sources(); root.share-modal-open = true; } }
+                                    Btn { small: true; text: root.video-layout == 0 ? "PiP" : root.video-layout == 1 ? "Lado" : root.video-layout == 2 ? "Cam+" : "Solo"; ghost: true; clicked => { root.cycle-video-layout(); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    Btn { small: true; text: root.share-cursor ? "Cursor ON" : "Cursor OFF"; active: root.share-cursor; ghost: !root.share-cursor; clicked => { root.toggle-share-cursor(); } }
+                                    Btn { small: true; text: root.desk-audio-on ? "Audio PC ON" : "Audio PC OFF"; active: root.desk-audio-on; ghost: !root.desk-audio-on; clicked => { root.toggle-desk-audio(); } }
+                                    if root.remote-screen-ok: Btn { small: true; text: root.desk-audio-muted ? "Oír PC" : "Sil. PC"; ghost: !root.desk-audio-muted; danger: root.desk-audio-muted; clicked => { root.toggle-desk-audio-mute(); } }
+                                    Btn { small: true; text: root.cam-live ? "Cam ON" : "Cam OFF"; active: root.cam-live; ghost: !root.cam-live; clicked => { if root.cam-live { root.stop-camera(); } else { root.refresh-cameras(); root.cam-modal-open = true; } } }
+                                    Btn { small: true; text: "Prev. Cam"; ghost: true; clicked => { root.refresh-cameras(); root.cam-modal-open = true; } }
+                                    Btn { small: true; text: root.video-fit ? "Ajustar" : "1:1"; ghost: true; clicked => { root.toggle-video-fit(); } }
+                                    Btn { small: true; text: root.hide-remote-cam ? "Ver cam" : "Ocultar cam"; ghost: true; clicked => { root.toggle-hide-remote-cam(); } }
+                                    Btn { small: true; text: root.video-fullscreen ? "Normal" : "Ampliar"; ghost: true; clicked => { root.toggle-video-fullscreen(); } }
+                                }
+                                if root.share-warning != "": Text { text: root.share-warning; color: Theme.warn; font-size: 10px; overflow: TextOverflow.elide; }
+                                // Visor de vídeo (pantalla + cámara independiente)
+                                if root.remote-screen-ok || root.remote-cam-ok: Rectangle {
+                                    height: root.video-fullscreen ? 380px : 210px;
+                                    border-radius: 10px;
+                                    background: Theme.inset;
+                                    border-width: 1px; border-color: Theme.line;
+                                    clip: true;
+                                    if root.video-layout == 1 && root.remote-screen-ok && root.remote-cam-ok && !root.hide-remote-cam: HorizontalLayout {
+                                        spacing: 6px; padding: 4px;
+                                        Image { horizontal-stretch: 1; source: root.remote-screen-img; image-fit: root.video-fit ? ImageFit.contain : ImageFit.fill; }
+                                        Image { width: 200px; source: root.remote-cam-img; image-fit: ImageFit.contain; }
+                                    }
+                                    if root.video-layout == 2 && root.remote-cam-ok && !root.hide-remote-cam: Image {
+                                        width: 100%; height: 100%; source: root.remote-cam-img; image-fit: ImageFit.contain;
+                                    }
+                                    if root.video-layout != 1 && root.video-layout != 2 && root.remote-screen-ok: Image {
+                                        width: 100%; height: 100%; source: root.remote-screen-img; image-fit: root.video-fit ? ImageFit.contain : ImageFit.fill;
+                                    }
+                                    if root.video-layout != 1 && root.video-layout != 2 && !root.remote-screen-ok && root.remote-cam-ok && !root.hide-remote-cam: Image {
+                                        width: 100%; height: 100%; source: root.remote-cam-img; image-fit: ImageFit.contain;
+                                    }
+                                    // PiP cámara superpuesta cuando layout == 0
+                                    if root.video-layout == 0 && root.remote-screen-ok && root.remote-cam-ok && !root.hide-remote-cam: Rectangle {
+                                        x: parent.width - 148px; y: parent.height - 92px;
+                                        width: 140px; height: 84px; border-radius: 8px;
+                                        background: Theme.panel; border-width: 1px; border-color: Theme.accent;
+                                        clip: true;
+                                        Image { width: 100%; height: 100%; source: root.remote-cam-img; image-fit: ImageFit.cover; }
+                                    }
+                                }
+                            }
+                        }
                         if root.room-active && root.room-info-open: Rectangle {
                             height: 116px; border-radius: 12px; background: Theme.panel-2;
                             border-width: 1px; border-color: Theme.line;
@@ -1734,6 +1919,9 @@ export component MainWindow inherits Window {
                                         active: root.all-muted; ghost: !root.all-muted;
                                         clicked => { root.toggle-mute-all(); }
                                     } }
+                                    VC { Btn { small: true; text: root.share-live ? "Pantalla ●" : "Compartir"; active: root.share-live; ghost: !root.share-live; clicked => { if root.share-live { root.stop-screen-share(); } else { root.refresh-share-sources(); root.share-modal-open = true; } } } }
+                                    VC { Btn { small: true; text: root.cam-live ? "Cam ●" : "Cámara"; active: root.cam-live; ghost: !root.cam-live; clicked => { if root.cam-live { root.stop-camera(); } else { root.refresh-cameras(); root.cam-modal-open = true; } } } }
+                                    if root.debug-enabled: VC { Btn { small: true; text: "Debug"; ghost: true; clicked => { root.refresh-debug-snap(); root.debug-modal-open = true; } } }
                                     VC { Btn { small: true; text: "Compacto"; ghost: true; clicked => { root.compact-mode = true; } } }
                                     VC { Btn {
                                         small: true;
@@ -1838,6 +2026,31 @@ export component MainWindow inherits Window {
                                     if root.show-advanced: Btn { small: true; text: "15 %"; ghost: root.test-loss != 15; active: root.test-loss == 15; clicked => { root.set-test-loss(15); } }
                                 }
                                 if root.mic-test: Text { text: root.mic-test-hint; color: Theme.accent; font-size: 11px; wrap: word-wrap; }
+                                // Beta 0.11: Monitorización de micrófono (Sidetone local)
+                                Rectangle { height: 1px; background: Theme.line; }
+                                Text { text: "MONITORIZACIÓN DE MICRÓFONO (SIDETONE)"; color: Theme.accent; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; }
+                                ToggleRow {
+                                    title: "Escucharme por los auriculares";
+                                    subtitle: "Copia local sin pasar por la red (nunca duplica tu voz). Coste nulo si está apagado.";
+                                    checked: root.sidetone-on;
+                                    toggled => { root.toggle-sidetone(); }
+                                }
+                                if root.sidetone-on || root.sidetone-testing: VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Volumen de monitorización: " + round(root.sidetone-vol * 100) + " %"; color: Theme.dim; font-size: 11px; }
+                                    HSlider { value <=> root.sidetone-vol; changed(v) => { root.set-sidetone-vol(v); } }
+                                    ToggleRow {
+                                        title: "Solo durante llamadas";
+                                        subtitle: "Si lo apagas podrás oírte también fuera de llamada.";
+                                        checked: root.sidetone-only-call;
+                                        toggled => { root.toggle-sidetone-only-call(); }
+                                    }
+                                }
+                                if root.sidetone-speaker-warn && (root.sidetone-on || root.sidetone-testing): Text {
+                                    text: "⚠ Posibles altavoces detectados: usa auriculares para evitar acoples/realimentación.";
+                                    color: Theme.warn; font-size: 11px; wrap: word-wrap;
+                                }
+                                Btn { small: true; text: root.sidetone-testing ? "Detener prueba sidetone" : "Probar monitorización"; active: root.sidetone-testing; ghost: !root.sidetone-testing; clicked => { root.toggle-sidetone-test(); } }
                             }
 
                             // presets de audio (Beta 6): 3 incorporados + los que guardes
@@ -1945,6 +2158,34 @@ export component MainWindow inherits Window {
                                 ToggleRow { title: "Modo juego"; subtitle: "Enciende: siempre encima + overlay + modo compacto + avisos fuera. Al apagarlo recupera lo que tenías."; checked: root.gaming-mode; toggled => { root.toggle-gaming(); } }
                             }
 
+                            // Beta 0.11: Compartir pantalla, Cámara y Audio del escritorio
+                            if root.sec-overlay-visible: SecHead { label: "PANTALLA, CÁMARA Y AUDIO DEL ESCRITORIO"; }
+                            if root.sec-overlay-visible: VerticalLayout {
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Resolución pantalla"; color: Theme.dim; font-size: 11px; vertical-alignment: center; width: 130px; }
+                                    Seg { opts: ["480p", "720p", "1080p", "1440p", "4K"]; val: root.share-res; picked(i) => { root.set-share-res(i); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "FPS pantalla"; color: Theme.dim; font-size: 11px; vertical-alignment: center; width: 130px; }
+                                    Seg { opts: ["15", "30", "60"]; val: root.share-fps-idx; picked(i) => { root.set-share-fps(i); } }
+                                }
+                                ToggleRow { title: "Calidad automática adaptativa"; subtitle: "Baja FPS/resolución si la red o la CPU se saturan (la voz siempre manda)."; checked: root.share-auto; toggled => { root.toggle-share-auto(); } }
+                                ToggleRow { title: "Mostrar cursor al compartir"; subtitle: "Incluye el puntero del ratón en la captura de pantalla o ventana."; checked: root.share-cursor; toggled => { root.toggle-share-cursor(); } }
+                                ToggleRow { title: "Compartir audio del escritorio (WASAPI)"; subtitle: "Envía el audio de tus juegos o apps por un canal aparte de tu micrófono."; checked: root.desk-audio-on; toggled => { root.toggle-desk-audio(); } }
+                                Text { text: "Volumen audio compartido: " + round(root.desk-audio-vol * 100) + " %"; color: Theme.dim; font-size: 11px; }
+                                HSlider { value <=> root.desk-audio-vol; changed(v) => { root.set-desk-audio-vol(v); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Text { text: "Quién puede compartir"; color: Theme.dim; font-size: 11px; vertical-alignment: center; width: 150px; }
+                                    Seg { opts: ["Todos", "Solo anfitrión"]; val: root.share-perm; picked(i) => { root.set-share-perm(i); } }
+                                }
+                                ToggleRow { title: "Seguir compartiendo minimizado"; subtitle: "Por privacidad está apagado por defecto para pantalla y cámara."; checked: root.share-allow-bg; toggled => { root.toggle-share-allow-bg(); } }
+                                ToggleRow { title: "Vista previa propia de cámara"; subtitle: "Nunca guarda fotos ni grabaciones."; checked: root.cam-self-preview; toggled => { root.toggle-cam-self-preview(); } }
+                                Text { text: "Encoders HW detectados: " + root.share-hw-txt + " (codificador activo: SW Tile/PNG)"; color: Theme.muted; font-size: 10px; }
+                            }
                             if root.sec-diag-visible: SecHead { label: "DIAGNÓSTICO Y COPIAS"; }
                             if root.sec-diag-visible: VerticalLayout {
                                 spacing: 10px;
@@ -1954,6 +2195,25 @@ export component MainWindow inherits Window {
                                     Btn { small: true; text: "Informe (.txt)"; clicked => { root.save-report(); } }
                                     Btn { small: true; text: "Exportar copia"; clicked => { root.export-backup(); } }
                                     Btn { small: true; text: "Importar copia"; clicked => { root.import-backup(); } }
+                                }
+                                // Beta 0.11: Modo Debug (Laboratorio técnico)
+                                ToggleRow {
+                                    title: "Modo Debug (Laboratorio técnico)";
+                                    subtitle: "Apagado por defecto: 0 timers, 0 buffers y 0 RAM extra cuando está desactivado.";
+                                    checked: root.debug-enabled;
+                                    toggled => { root.toggle-debug-mode(); }
+                                }
+                                ToggleRow {
+                                    title: "Resumen de calidad al terminar llamada";
+                                    subtitle: "Muestra duración, RTT medio (ida y vuelta, no boca-a-oído), pérdida y underruns.";
+                                    checked: root.auto-call-summary;
+                                    toggled => { root.toggle-auto-summary(); }
+                                }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Btn { small: true; text: "Abrir panel Debug"; active: root.debug-enabled; clicked => { root.refresh-debug-snap(); root.debug-modal-open = true; } }
+                                    Btn { small: true; text: "Exportar informe Debug"; ghost: true; clicked => { root.export-debug-report(); } }
+                                    Btn { small: true; text: "Restablecer stats"; ghost: true; clicked => { root.reset-debug-stats(); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 10px;
@@ -2214,6 +2474,223 @@ export component MainWindow inherits Window {
                         Btn { text: "Atrás"; ghost: true; clicked => { root.wizard-step = 1; } }
                         Btn { text: "¡Listo!"; primary: true; clicked => { root.wizard-finish(); } }
                     }
+                }
+            }
+        }
+    }
+
+    // ---- Beta 0.11 Modal: Compartir pantalla ----
+    if root.share-modal-open: Rectangle {
+        width: 100%; height: 100%;
+        background: #000000AA;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - 620px) / 2; y: (parent.height - 500px) / 2;
+            width: 620px; height: 500px; border-radius: 14px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.line-2;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Compartir pantalla"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-stretch: 1; }
+                    IconBtn { text: "×"; width: 28px; height: 28px; clicked => { root.share-modal-open = false; } }
+                }
+                Seg { opts: ["Pantalla", "Ventana", "Región"]; val: root.share-src-tab; picked(i) => { root.share-src-tab = i; root.refresh-share-sources(); } }
+                if root.share-src-tab == 0: ScrollView {
+                    height: 82px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        for m[idx] in root.share-monitors: Btn {
+                            small: true; text: m;
+                            active: root.share-sel-idx == idx;
+                            ghost: root.share-sel-idx != idx;
+                            clicked => { root.share-sel-idx = idx; root.select-share-source(0, idx); root.preview-share-source(); }
+                        }
+                    }
+                }
+                if root.share-src-tab == 1: ScrollView {
+                    height: 82px;
+                    VerticalLayout {
+                        spacing: 4px;
+                        for w[idx] in root.share-windows: Btn {
+                            small: true; text: w;
+                            active: root.share-sel-idx == idx;
+                            ghost: root.share-sel-idx != idx;
+                            clicked => { root.share-sel-idx = idx; root.select-share-source(1, idx); root.preview-share-source(); }
+                        }
+                        if root.share-windows.length == 0: Text { text: "No hay ventanas externas disponibles."; color: Theme.muted; font-size: 11px; }
+                    }
+                }
+                if root.share-src-tab == 2: HorizontalLayout {
+                    spacing: 6px;
+                    Field { placeholder: "X"; text <=> root.share-region-x; }
+                    Field { placeholder: "Y"; text <=> root.share-region-y; }
+                    Field { placeholder: "Ancho"; text <=> root.share-region-w; }
+                    Field { placeholder: "Alto"; text <=> root.share-region-h; }
+                    Btn { small: true; text: "Fijar"; clicked => { root.apply-share-region(root.share-region-x, root.share-region-y, root.share-region-w, root.share-region-h); root.preview-share-source(); } }
+                }
+                Rectangle {
+                    height: 150px; border-radius: 10px;
+                    background: Theme.inset; border-width: 1px; border-color: Theme.line; clip: true;
+                    if root.share-preview-ok: Image { width: 100%; height: 100%; source: root.share-preview-img; image-fit: ImageFit.contain; }
+                    if !root.share-preview-ok: Text { width: 100%; height: 100%; text: "Pulsa «Vista previa» para comprobar qué verán antes de compartir"; color: Theme.muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { small: true; text: "Vista previa"; ghost: true; clicked => { root.preview-share-source(); } }
+                    Seg { opts: ["480p", "720p", "1080p", "1440p", "4K"]; val: root.share-res; picked(i) => { root.set-share-res(i); } }
+                    Seg { opts: ["15", "30", "60"]; val: root.share-fps-idx; picked(i) => { root.set-share-fps(i); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { small: true; text: root.share-cursor ? "Cursor: SÍ" : "Cursor: NO"; active: root.share-cursor; ghost: !root.share-cursor; clicked => { root.toggle-share-cursor(); } }
+                    Btn { small: true; text: root.desk-audio-on ? "Audio escritorio: SÍ" : "Audio escritorio: NO"; active: root.desk-audio-on; ghost: !root.desk-audio-on; clicked => { root.toggle-desk-audio(); } }
+                    Btn { small: true; text: root.share-auto ? "Calidad: Auto" : "Calidad: Manual"; active: root.share-auto; ghost: !root.share-auto; clicked => { root.toggle-share-auto(); } }
+                }
+                Text { text: "Privacidad: no se transmite nada hasta pulsar «Compartir». Máximo 1 emisor de pantalla por sala."; color: Theme.muted; font-size: 10px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px; alignment: end;
+                    Btn { text: "Cancelar"; ghost: true; clicked => { root.share-modal-open = false; } }
+                    Btn { text: "Compartir"; primary: true; clicked => { root.start-screen-share(); root.share-modal-open = false; } }
+                }
+            }
+        }
+    }
+
+    // ---- Beta 0.11 Modal: Cámara / Webcam ----
+    if root.cam-modal-open: Rectangle {
+        width: 100%; height: 100%;
+        background: #000000AA;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - 540px) / 2; y: (parent.height - 430px) / 2;
+            width: 540px; height: 430px; border-radius: 14px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.line-2;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Cámara / Webcam"; color: Theme.text; font-size: 18px; font-weight: 800; horizontal-stretch: 1; }
+                    IconBtn { text: "×"; width: 28px; height: 28px; clicked => { root.cam-modal-open = false; } }
+                }
+                Select { options: root.cam-devices; current: root.cam-selected; picked(n) => { root.select-camera(n); } }
+                if root.cam-formats.length > 0: Text { text: "Formatos reales detectados: " + root.cam-formats[0]; color: Theme.muted; font-size: 10px; overflow: TextOverflow.elide; }
+                Rectangle {
+                    height: 150px; border-radius: 10px;
+                    background: Theme.inset; border-width: 1px; border-color: Theme.line; clip: true;
+                    if root.cam-preview-ok: Image { width: 100%; height: 100%; source: root.cam-preview-img; image-fit: ImageFit.contain; }
+                    if !root.cam-preview-ok: Text { width: 100%; height: 100%; text: root.cam-devices.length == 0 ? "No se detectó ninguna cámara en este equipo" : "Pulsa «Vista previa» antes de transmitir"; color: Theme.muted; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { small: true; text: "Vista previa"; ghost: true; clicked => { root.preview-camera(); } }
+                    Seg { opts: ["480p", "720p", "1080p", "1440p", "4K"]; val: root.cam-res; picked(i) => { root.set-cam-res(i); } }
+                    Seg { opts: ["15", "30", "60"]; val: root.cam-fps-idx; picked(i) => { root.set-cam-fps(i); } }
+                }
+                Text { text: "Privacidad: la cámara nunca se activa sola al entrar en llamada y no guarda fotos ni grabaciones."; color: Theme.muted; font-size: 10px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 10px; alignment: end;
+                    if root.cam-live: Btn { text: "Apagar cámara"; danger: true; clicked => { root.stop-camera(); root.cam-modal-open = false; } }
+                    Btn { text: "Cerrar"; ghost: true; clicked => { root.cam-modal-open = false; } }
+                    Btn { text: "Iniciar cámara"; primary: true; clicked => { root.start-camera(); root.cam-modal-open = false; } }
+                }
+            }
+        }
+    }
+
+    // ---- Beta 0.11 Modal: Laboratorio Debug ----
+    if root.debug-modal-open: Rectangle {
+        width: 100%; height: 100%;
+        background: #000000AA;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - 660px) / 2; y: (parent.height - 500px) / 2;
+            width: 660px; height: 500px; border-radius: 14px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.line-2;
+            VerticalLayout {
+                padding: 18px; spacing: 10px;
+                HorizontalLayout {
+                    Text { text: "Laboratorio Debug · " + root.dbg-samples-txt; color: Theme.text; font-size: 17px; font-weight: 800; horizontal-stretch: 1; }
+                    Btn { small: true; text: "Actualizar"; ghost: true; clicked => { root.refresh-debug-snap(); } }
+                    IconBtn { text: "×"; width: 28px; height: 28px; clicked => { root.debug-modal-open = false; } }
+                }
+                Seg { opts: ["General", "Red", "Audio", "Vídeo"]; val: root.debug-tab; picked(i) => { root.debug-tab = i; } }
+                Rectangle {
+                    height: 185px; border-radius: 10px; background: Theme.inset;
+                    border-width: 1px; border-color: Theme.line;
+                    ScrollView {
+                        VerticalLayout {
+                            padding: 10px;
+                            Text {
+                                text: root.debug-tab == 0 ? root.dbg-general :
+                                      root.debug-tab == 1 ? root.dbg-network :
+                                      root.debug-tab == 2 ? root.dbg-audio : root.dbg-video;
+                                color: Theme.text; font-size: 11px; font-family: "Consolas"; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+                // Gráficas en directo (buffer circular máx. 180 muestras)
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 3px;
+                        Text { text: "RTT (ms)"; color: Theme.muted; font-size: 9px; font-family: "Consolas"; }
+                        Rectangle {
+                            height: 52px; border-radius: 8px; background: Theme.inset; border-width: 1px; border-color: Theme.line; clip: true;
+                            Path { width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 220; viewbox-height: 44; commands: root.dbg-rtt-spark; stroke: Theme.live; stroke-width: 1.6px; }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 3px;
+                        Text { text: "CPU (%)"; color: Theme.muted; font-size: 9px; font-family: "Consolas"; }
+                        Rectangle {
+                            height: 52px; border-radius: 8px; background: Theme.inset; border-width: 1px; border-color: Theme.line; clip: true;
+                            Path { width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 220; viewbox-height: 44; commands: root.dbg-cpu-spark; stroke: Theme.accent; stroke-width: 1.6px; }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1; spacing: 3px;
+                        Text { text: "RAM Privada (MB)"; color: Theme.muted; font-size: 9px; font-family: "Consolas"; }
+                        Rectangle {
+                            height: 52px; border-radius: 8px; background: Theme.inset; border-width: 1px; border-color: Theme.line; clip: true;
+                            Path { width: 100%; height: 100%; viewbox-x: 0; viewbox-y: 0; viewbox-width: 220; viewbox-height: 44; commands: root.dbg-ram-spark; stroke: Theme.warn; stroke-width: 1.6px; }
+                        }
+                    }
+                }
+                Text { text: "Aviso: RTT es ida y vuelta, NO latencia boca-a-oído. El informe exportado se sanea (sin claves, tickets ni IPs)."; color: Theme.muted; font-size: 10px; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    Btn { small: true; text: "Restablecer"; ghost: true; clicked => { root.reset-debug-stats(); } }
+                    Btn { small: true; text: "Exportar informe .txt"; primary: true; clicked => { root.export-debug-report(); } }
+                    Btn { small: true; text: "Cerrar"; ghost: true; clicked => { root.debug-modal-open = false; } }
+                }
+            }
+        }
+    }
+
+    // ---- Beta 0.11 Modal: Resumen de calidad de llamada ----
+    if root.summary-modal-open: Rectangle {
+        width: 100%; height: 100%;
+        background: #000000AA;
+        TouchArea {}
+        Rectangle {
+            x: (parent.width - 460px) / 2; y: (parent.height - 320px) / 2;
+            width: 460px; height: 320px; border-radius: 14px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.line-2;
+            VerticalLayout {
+                padding: 20px; spacing: 10px;
+                Text { text: "Resumen de calidad de llamada"; color: Theme.text; font-size: 18px; font-weight: 800; }
+                Text { text: "Duración: " + root.sum-duration; color: Theme.dim; font-size: 12px; }
+                Text { text: "Participantes: " + root.sum-peers; color: Theme.dim; font-size: 12px; overflow: TextOverflow.elide; }
+                Text { text: "RTT medio/máx: " + root.sum-rtt; color: Theme.accent; font-size: 12px; }
+                Text { text: "Pérdida estimada: " + root.sum-loss; color: Theme.dim; font-size: 12px; }
+                Text { text: "Underruns / Overruns: " + root.sum-underruns; color: Theme.dim; font-size: 12px; }
+                Text { text: "Vídeo: " + root.sum-video; color: Theme.dim; font-size: 12px; }
+                Text { text: "Nota: el RTT nunca representa latencia boca-a-oído."; color: Theme.muted; font-size: 10px; }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    Btn { small: true; text: "Exportar informe .txt"; ghost: true; clicked => { root.export-debug-report(); } }
+                    Btn { small: true; text: "Cerrar"; primary: true; clicked => { root.summary-modal-open = false; } }
                 }
             }
         }

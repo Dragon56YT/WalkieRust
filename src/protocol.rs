@@ -12,6 +12,8 @@ pub const PONG: u8 = 2;
 pub const CHAT: u8 = 3;
 pub const AUDIO_END: u8 = 4;
 pub const FILE: u8 = 5;
+pub const VIDEO: u8 = 6;
+pub const DESKTOP_AUDIO: u8 = 7;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const AUDIO_FRAME_SAMPLES: usize = 480; // 10 ms a 48 kHz
@@ -46,6 +48,13 @@ pub enum Hello {
     FriendAck(String),       // F2 <nombre>: solicitud de amigo aceptada
     Probe,                   // P1: sonda «¿quién está?» (responder P2 y nada más)
     ProbeAck,                // P2: respuesta a la sonda
+    // Beta 0.11: señalización multimedia (pantalla, cámara y permisos)
+    ShareStart,              // M1: inicio de compartición de pantalla
+    ShareStop,               // M2: fin de compartición de pantalla
+    SharePause,              // M3: pausa de compartición
+    ShareResume,             // M4: reanudación de compartición
+    SharePerm(u8),           // M5 <0|1>: quién puede compartir en la sala
+    CamState(bool),          // M6 <0|1>: cámara activa/apagada
     Unknown,
 }
 
@@ -327,6 +336,14 @@ pub fn parse_hello(b: &[u8]) -> Hello {
             "K1" => Hello::Kick,
             "P1" => Hello::Probe,
             "P2" => Hello::ProbeAck,
+            "M1" => Hello::ShareStart,
+            "M2" => Hello::ShareStop,
+            "M3" => Hello::SharePause,
+            "M4" => Hello::ShareResume,
+            "M5 0" => Hello::SharePerm(0),
+            "M5 1" => Hello::SharePerm(1),
+            "M6 0" => Hello::CamState(false),
+            "M6 1" => Hello::CamState(true),
             _ => Hello::Unknown,
         }
     }

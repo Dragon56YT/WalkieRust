@@ -715,6 +715,389 @@ pub fn run(
         let _ = tx.send(Action::RestartWizard);
     });
     // buscar en Ajustes (Beta 6 QoL): filtra secciones enteras por palabras clave
+    // ---- Beta 0.11: cargar valores guardados en la interfaz ----
+    {
+        let s = store.lock().unwrap();
+        ui.set_debug_enabled(crate::diag::enabled());
+        ui.set_auto_call_summary(s.settings.auto_call_summary);
+        ui.set_sidetone_on(s.settings.sidetone_enabled);
+        ui.set_sidetone_vol(s.settings.sidetone_vol.clamp(0.0, 1.0));
+        ui.set_sidetone_only_call(s.settings.sidetone_only_in_call);
+        let out_lbl = format_dev_label(&s.settings.output, false);
+        ui.set_sidetone_speaker_warn(crate::audio_sidetone::likely_speakers(&out_lbl));
+        ui.set_share_res(s.settings.share_res.min(4) as i32);
+        ui.set_share_fps_idx(match s.settings.share_fps {
+            15 => 0,
+            60 => 2,
+            _ => 1,
+        });
+        ui.set_share_auto(s.settings.share_auto_quality);
+        ui.set_share_cursor(s.settings.share_cursor);
+        ui.set_share_allow_bg(s.settings.share_allow_bg);
+        ui.set_share_perm(s.settings.share_perm.min(1) as i32);
+        ui.set_share_hw_txt(crate::video_codec::hw_available_label().into());
+        ui.set_desk_audio_on(s.settings.desk_audio_enabled);
+        ui.set_desk_audio_vol(s.settings.desk_audio_vol.clamp(0.0, 2.0) / 2.0);
+        ui.set_cam_res(s.settings.cam_res.min(4) as i32);
+        ui.set_cam_fps_idx(match s.settings.cam_fps {
+            15 => 0,
+            60 => 2,
+            _ => 1,
+        });
+        ui.set_cam_self_preview(s.settings.cam_self_preview);
+        ui.set_cam_allow_bg(s.settings.cam_allow_bg);
+        if let Some(ref c) = s.settings.cam_device {
+            ui.set_cam_selected(c.clone().into());
+        }
+    }
+
+    // ---- Beta 0.11 callbacks ----
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_debug_mode(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_debug_enabled();
+                u.set_debug_enabled(on);
+                let _ = tx.send(Action::SetDebugMode(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_reset_debug_stats(move || {
+            let _ = tx.send(Action::ResetDebugStats);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_export_debug_report(move || {
+            let _ = tx.send(Action::ExportDebugReport);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_auto_summary(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_auto_call_summary();
+                u.set_auto_call_summary(on);
+                let _ = tx.send(Action::SetAutoCallSummary(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_refresh_debug_snap(move || {
+            let _ = tx.send(Action::RequestDebugSnapshot);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_sidetone(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_sidetone_on();
+                u.set_sidetone_on(on);
+                let _ = tx.send(Action::SetSidetone(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_set_sidetone_vol(move |v| {
+            let _ = tx.send(Action::SetSidetoneVol(v));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_sidetone_only_call(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_sidetone_only_call();
+                u.set_sidetone_only_call(on);
+                let _ = tx.send(Action::SetSidetoneOnlyInCall(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_sidetone_test(move || {
+            if let Some(u) = w.upgrade() {
+                let next = !u.get_sidetone_testing();
+                u.set_sidetone_testing(next);
+            }
+            let _ = tx.send(Action::ToggleSidetoneTest);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_refresh_share_sources(move || {
+            let _ = tx.send(Action::RefreshShareSources);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_select_share_source(move |k, i| {
+            let _ = tx.send(Action::SelectShareSource(k.max(0) as u8, i.max(0) as usize));
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_apply_share_region(move |xs, ys, ws, hs| {
+            let x = xs.trim().parse::<i32>().unwrap_or(0);
+            let y = ys.trim().parse::<i32>().unwrap_or(0);
+            let w = ws.trim().parse::<u32>().unwrap_or(1280);
+            let h = hs.trim().parse::<u32>().unwrap_or(720);
+            let _ = tx.send(Action::SetShareRegion(x, y, w, h));
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_preview_share_source(move || {
+            let _ = tx.send(Action::PreviewShareSource);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_start_screen_share(move || {
+            let _ = tx.send(Action::StartScreenShare);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_pause_screen_share(move || {
+            let _ = tx.send(Action::PauseScreenShare);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_resume_screen_share(move || {
+            let _ = tx.send(Action::ResumeScreenShare);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_stop_screen_share(move || {
+            let _ = tx.send(Action::StopScreenShare);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_set_share_res(move |r| {
+            if let Some(u) = w.upgrade() {
+                u.set_share_res(r);
+            }
+            let _ = tx.send(Action::SetShareRes(r.clamp(0, 4) as u8));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_set_share_fps(move |idx| {
+            if let Some(u) = w.upgrade() {
+                u.set_share_fps_idx(idx);
+            }
+            let fps = match idx {
+                0 => 15,
+                2 => 60,
+                _ => 30,
+            };
+            let _ = tx.send(Action::SetShareFps(fps));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_share_auto(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_share_auto();
+                u.set_share_auto(on);
+                let _ = tx.send(Action::SetShareAutoQuality(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_share_cursor(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_share_cursor();
+                u.set_share_cursor(on);
+                let _ = tx.send(Action::SetShareCursor(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_share_allow_bg(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_share_allow_bg();
+                u.set_share_allow_bg(on);
+                let _ = tx.send(Action::SetShareAllowBg(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_set_share_perm(move |p| {
+            if let Some(u) = w.upgrade() {
+                u.set_share_perm(p);
+            }
+            let _ = tx.send(Action::SetSharePerm(if p == 1 { 1 } else { 0 }));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_desk_audio(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_desk_audio_on();
+                u.set_desk_audio_on(on);
+                let _ = tx.send(Action::SetDesktopAudio(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_set_desk_audio_vol(move |v| {
+            let _ = tx.send(Action::SetDesktopAudioVol(v * 2.0));
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_toggle_desk_audio_mute(move || {
+            let _ = tx.send(Action::ToggleDesktopAudioLocalMute);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_refresh_cameras(move || {
+            let _ = tx.send(Action::RefreshCameras);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_select_camera(move |name| {
+            if let Some(u) = w.upgrade() {
+                u.set_cam_selected(name.clone());
+            }
+            let _ = tx.send(Action::SelectCamera(name.to_string()));
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_preview_camera(move || {
+            let _ = tx.send(Action::PreviewCamera);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_start_camera(move || {
+            let _ = tx.send(Action::StartCamera);
+        });
+    }
+    {
+        let tx = actions.clone();
+        ui.on_stop_camera(move || {
+            let _ = tx.send(Action::StopCamera);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_set_cam_res(move |r| {
+            if let Some(u) = w.upgrade() {
+                u.set_cam_res(r);
+            }
+            let _ = tx.send(Action::SetCamRes(r.clamp(0, 4) as u8));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_set_cam_fps(move |idx| {
+            if let Some(u) = w.upgrade() {
+                u.set_cam_fps_idx(idx);
+            }
+            let fps = match idx {
+                0 => 15,
+                2 => 60,
+                _ => 30,
+            };
+            let _ = tx.send(Action::SetCamFps(fps));
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_cam_self_preview(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_cam_self_preview();
+                u.set_cam_self_preview(on);
+                let _ = tx.send(Action::SetCamSelfPreview(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_cam_allow_bg(move || {
+            if let Some(u) = w.upgrade() {
+                let on = !u.get_cam_allow_bg();
+                u.set_cam_allow_bg(on);
+                let _ = tx.send(Action::SetCamAllowBg(on));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_cycle_video_layout(move || {
+            if let Some(u) = w.upgrade() {
+                let next = (u.get_video_layout() + 1) % 4;
+                u.set_video_layout(next);
+                let _ = tx.send(Action::SetVideoLayout(next as u8));
+            }
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_video_fit(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_video_fit(!u.get_video_fit());
+            }
+            let _ = tx.send(Action::ToggleVideoFit);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_video_fullscreen(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_video_fullscreen(!u.get_video_fullscreen());
+            }
+            let _ = tx.send(Action::ToggleVideoFullscreen);
+        });
+    }
+    {
+        let tx = actions.clone();
+        let w = ui.as_weak();
+        ui.on_toggle_hide_remote_cam(move || {
+            if let Some(u) = w.upgrade() {
+                u.set_hide_remote_cam(!u.get_hide_remote_cam());
+            }
+            let _ = tx.send(Action::ToggleHideRemoteCam);
+        });
+    }
+
+    // buscar en Ajustes (Beta 6 QoL): filtra secciones enteras por palabras clave
     let weak_search = ui.as_weak();
     ui.on_search_settings(move |q| {
         if let Some(u) = weak_search.upgrade() {
@@ -1231,6 +1614,10 @@ pub fn run(
 }
 
 /// (micro silenciado, ensordecido, prueba de micro)
+fn note_debug_tick() {
+    crate::diag::note_ui_tick();
+}
+
 fn audio_state(ctl: &crate::audio::Ctl) -> (bool, bool, bool) {
     (
         ctl.mic_muted.load(Ordering::Relaxed),
@@ -1297,6 +1684,10 @@ fn apply(
             refresh_friends(ui, store, peers, probes);
         }
         UiEvent::CallEnded => {
+            ui.set_remote_screen_ok(false);
+            ui.set_remote_cam_ok(false);
+            ui.set_share_live(false);
+            ui.set_cam_live(false);
             ui.set_in_call(false);
             ui.set_compact_mode(false);
             // La espera no debe quedarse encendida para la próxima llamada.
@@ -1545,7 +1936,246 @@ fn apply(
             ui.set_wizard_step(0);
             ui.set_wizard_open(true);
         }
+        // ---- Beta 0.11 ----
+        UiEvent::DebugSnapshot(snap) => {
+            note_debug_tick();
+            let gen = format!(
+                concat!(
+                    "CPU proceso: {:.1} %\n",
+                    "RAM Working Set: {:.1} MB\n",
+                    "RAM Privada: {:.1} MB\n",
+                    "Hilos activos: {}\n",
+                    "Tiempo activo: {} s\n",
+                    "Refresco UI: {:.1} Hz\n",
+                    "Eventos alloc: {}"
+                ),
+                snap.cpu_pct,
+                snap.mem_ws_mb,
+                snap.mem_priv_mb,
+                snap.threads,
+                snap.uptime_sec,
+                snap.ui_hz,
+                snap.alloc_events
+            );
+            let net = if snap.peers.is_empty() {
+                "Sin participantes activos.".to_string()
+            } else {
+                snap.peers
+                    .iter()
+                    .map(|p| {
+                        format!(
+                            "{} ({}) · {} · {} · RTT {:.1} ms (NO boca-a-oído) · Jitter {:.1} ms · Loss {:.2} % · Late {} · TX {:.1} / RX {:.1} kbps · Recon {}",
+                            p.name,
+                            p.short_id,
+                            p.route,
+                            p.state,
+                            p.rtt_ms,
+                            p.jitter_ms,
+                            p.loss_pct,
+                            p.late_drops,
+                            p.tx_kbps,
+                            p.rx_kbps,
+                            p.reconnects
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            };
+            let aud = format!(
+                concat!(
+                    "Entrada: {:.3} @ {} Hz | Salida: {:.3} @ {} Hz\n",
+                    "Overruns: {} | Underruns: {} | Drops: {}\n",
+                    "PLC: {} | FEC: {} | Jitter: {:.1} ms\n",
+                    "Opus enc: {} µs | Opus dec: {} µs\n",
+                    "AEC: {} µs | NS: {} µs | Igualador: {}\n",
+                    "Sidetone: {} ({} µs)"
+                ),
+                snap.in_level,
+                snap.in_rate,
+                snap.out_level,
+                snap.out_rate,
+                snap.overruns,
+                snap.underruns,
+                snap.dropped_frames,
+                snap.plc_total,
+                snap.fec_total,
+                snap.jitter_ms,
+                snap.opus_enc_us,
+                snap.opus_dec_us,
+                snap.aec_us,
+                snap.ns_us,
+                if snap.leveler_on { "ON" } else { "OFF" },
+                snap.sidetone_state,
+                snap.sidetone_us
+            );
+            let v = &snap.video;
+            let vid = format!(
+                concat!(
+                    "Fuente: {} | Dispositivo: {}\n",
+                    "Resolución: {} → {} | FPS: {} → {:.1}\n",
+                    "Bitrate: {} → {:.0} kbps | Fuentes activas: {}\n",
+                    "Frames cap: {} | drop: {}\n",
+                    "Cap {} µs | Enc {} µs | Dec {} µs | Ren {} µs\n",
+                    "Encoder: {} (HW={}) | HW disp: {}\n",
+                    "Pantalla: {} | Cámara: {} | Audio PC: {}"
+                ),
+                v.active_source,
+                v.capture_device,
+                v.configured_res,
+                v.effective_res,
+                v.configured_fps,
+                v.actual_fps,
+                v.configured_kbps,
+                v.actual_kbps,
+                v.active_sources,
+                v.frames_captured,
+                v.frames_dropped,
+                v.capture_us,
+                v.encode_us,
+                v.decode_us,
+                v.render_us,
+                v.encoder_name,
+                v.is_hardware,
+                v.hw_available,
+                v.share_state,
+                v.cam_state,
+                v.desktop_audio_state
+            );
+            ui.set_dbg_general(gen.into());
+            ui.set_dbg_network(net.into());
+            ui.set_dbg_audio(aud.into());
+            ui.set_dbg_video(vid.into());
+            ui.set_dbg_rtt_spark(snap.rtt_spark.into());
+            ui.set_dbg_cpu_spark(snap.cpu_spark.into());
+            ui.set_dbg_ram_spark(snap.ram_spark.into());
+            ui.set_dbg_samples_txt(format!("{} muestras", snap.samples_count).into());
+        }
+        UiEvent::DebugExported(_path) => {}
+        UiEvent::CallSummary(s) => {
+            ui.set_sum_duration(format!("{} s", s.duration_sec).into());
+            ui.set_sum_peers(
+                if s.remote_peers.is_empty() {
+                    "—".to_string()
+                } else {
+                    s.remote_peers
+                }
+                .into(),
+            );
+            ui.set_sum_rtt(format!("{:.1} / {:.1} ms", s.mean_rtt_ms, s.max_rtt_ms).into());
+            ui.set_sum_loss(format!("{:.2} %", s.loss_pct).into());
+            ui.set_sum_underruns(format!("{} / {}", s.underruns, s.overruns).into());
+            ui.set_sum_video(
+                if s.video_used {
+                    format!("{:.1} FPS medio · {} drops", s.video_avg_fps, s.video_drops)
+                } else {
+                    "Sin vídeo".to_string()
+                }
+                .into(),
+            );
+            ui.set_summary_modal_open(true);
+        }
+        UiEvent::ShareSources { monitors, windows } => {
+            let ms: Vec<SharedString> = monitors.into_iter().map(SharedString::from).collect();
+            let ws: Vec<SharedString> = windows.into_iter().map(SharedString::from).collect();
+            ui.set_share_monitors(ModelRc::new(VecModel::from(ms)));
+            ui.set_share_windows(ModelRc::new(VecModel::from(ws)));
+        }
+        UiEvent::CameraList(cams, fmts) => {
+            let cs: Vec<SharedString> = cams.iter().cloned().map(SharedString::from).collect();
+            let fs: Vec<SharedString> = fmts.into_iter().map(SharedString::from).collect();
+            if let Some(first) = cams.first() {
+                if ui.get_cam_selected().is_empty() || ui.get_cam_selected() == "Sin cámara" {
+                    ui.set_cam_selected(first.clone().into());
+                }
+            }
+            ui.set_cam_devices(ModelRc::new(VecModel::from(cs)));
+            ui.set_cam_formats(ModelRc::new(VecModel::from(fs)));
+        }
+        UiEvent::SharePreview {
+            width,
+            height,
+            rgba,
+        } => {
+            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
+                ui.set_share_preview_img(img);
+                ui.set_share_preview_ok(true);
+            }
+        }
+        UiEvent::CameraPreview {
+            width,
+            height,
+            rgba,
+        } => {
+            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
+                ui.set_cam_preview_img(img);
+                ui.set_cam_preview_ok(true);
+            }
+        }
+        UiEvent::RemoteScreenFrame {
+            from_name,
+            width,
+            height,
+            rgba,
+        } => {
+            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
+                ui.set_remote_screen_from(from_name.into());
+                ui.set_remote_screen_img(img);
+                ui.set_remote_screen_ok(true);
+            }
+        }
+        UiEvent::RemoteCamFrame {
+            from_name,
+            width,
+            height,
+            rgba,
+        } => {
+            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
+                ui.set_remote_cam_from(from_name.into());
+                ui.set_remote_cam_img(img);
+                ui.set_remote_cam_ok(true);
+            }
+        }
+        UiEvent::MediaStatus {
+            share_live,
+            share_paused,
+            sharer_name,
+            share_warning,
+            cam_live,
+            cam_state,
+            desk_audio_on,
+            desk_audio_muted,
+            layout,
+            quality_txt,
+            hw_txt,
+            share_perm,
+        } => {
+            ui.set_share_live(share_live);
+            ui.set_share_paused(share_paused);
+            let no_sharer = sharer_name.is_empty();
+            ui.set_sharer_name(sharer_name.into());
+            ui.set_share_warning(share_warning.into());
+            ui.set_cam_live(cam_live);
+            ui.set_cam_state_txt(cam_state.into());
+            ui.set_desk_audio_on(desk_audio_on);
+            ui.set_desk_audio_muted(desk_audio_muted);
+            ui.set_video_layout(layout as i32);
+            ui.set_share_quality_txt(quality_txt.into());
+            ui.set_share_hw_txt(hw_txt.into());
+            ui.set_share_perm(share_perm as i32);
+            if !share_live && no_sharer {
+                ui.set_remote_screen_ok(false);
+            }
+        }
     }
+}
+
+fn rgba_to_slint_image(width: u32, height: u32, rgba: &[u8]) -> Option<slint::Image> {
+    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+        return None;
+    }
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+    buf.make_mut_bytes().copy_from_slice(rgba);
+    Some(slint::Image::from_rgba8(buf))
 }
 
 /// Texto de presencia local: cuándo supimos por última vez de un amigo.
@@ -1755,6 +2385,10 @@ fn refresh_devices_if_changed(
 }
 
 #[cfg(windows)]
+pub fn is_minimized_pub() -> bool {
+    is_window_minimized()
+}
+
 fn is_window_minimized() -> bool {
     use std::sync::atomic::{AtomicIsize, Ordering};
     extern "system" {

@@ -50,6 +50,8 @@ pub enum NetEvent {
     Announce(EndpointId, EndpointId), // quien lo envía, nuevo invitado
     Chat(EndpointId, String),
     FileStream(EndpointId, RecvStream),
+    VideoStream(EndpointId, RecvStream),
+    DesktopAudioStream(EndpointId, RecvStream),
     Closed(EndpointId, u64),
 }
 
@@ -184,6 +186,44 @@ impl Net {
         }
     }
 
+    /// Envía un fotograma de vídeo en stream uni de baja prioridad (-20)
+    /// para que los datagramas de voz siempre tengan prioridad absoluta.
+    pub fn send_video_frame(conns: &[Connection], payload: Vec<u8>) {
+        for c in conns {
+            let conn = c.clone();
+            let data = payload.clone();
+            tokio::spawn(async move {
+                if let Ok(mut s) = conn.open_uni().await {
+                    let _ = s.set_priority(-20);
+                    let _ = s.write_all(&data).await;
+                    let _ = s.finish();
+                }
+            });
+        }
+    }
+
+    /// Envía un paquete de audio del escritorio en stream independiente (-15).
+    pub fn send_desktop_audio(conns: &[Connection], payload: Vec<u8>) {
+        for c in conns {
+            let conn = c.clone();
+            let data = payload.clone();
+            tokio::spawn(async move {
+                if let Ok(mut s) = conn.open_uni().await {
+                    let _ = s.set_priority(-15);
+                    let _ = s.write_all(&data).await;
+                    let _ = s.finish();
+                }
+            });
+        }
+    }
+
+    /// Difunde un mensaje de señalización multimedia a todos los participantes.
+    pub fn send_media_ctrl(conns: &[Connection], msg: &'static str) {
+        for c in conns {
+            Self::uni_write(c, msg.as_bytes().to_vec());
+        }
+    }
+
     /// Escucha conexiones entrantes.
     pub fn listen(&self) {
         let ep = self.endpoint.clone();
@@ -285,6 +325,14 @@ fn conn_task(
                                 Ok(()) if tag_byte[0] == FILE => {
                                     // Stream de archivo/imagen: se despacha aparte sin bloquear voz ni ping.
                                     let _ = ev.send(NetEvent::FileStream(id, s));
+                                    continue;
+                                }
+                                Ok(()) if tag_byte[0] == VIDEO => {
+                                    let _ = ev.send(NetEvent::VideoStream(id, s));
+                                    continue;
+                                }
+                                Ok(()) if tag_byte[0] == DESKTOP_AUDIO => {
+                                    let _ = ev.send(NetEvent::DesktopAudioStream(id, s));
                                     continue;
                                 }
                                 Ok(()) => {}
@@ -435,6 +483,7 @@ pub fn voice_thread(peers: Peers, ctl: Arc<Ctl>, rx: StdReceiver<AudioPkt>) {
             match c.send_datagram(payload) {
                 Ok(()) => {
                     ctl.tx_net_ok.fetch_add(1, Ordering::Relaxed);
+                    ctl.tx_bytes.fetch_add(len as u64, Ordering::Relaxed);
                 }
                 Err(e) => {
                     ctl.tx_net_err.fetch_add(1, Ordering::Relaxed);

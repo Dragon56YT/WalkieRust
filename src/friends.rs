@@ -187,6 +187,43 @@ pub struct Stored {
     pub ov_show_names: bool,
     #[serde(default)]
     pub ov_autohide: bool, // ocultar solo cuando nadie habla
+    // Beta 0.11: Debug Mode, Call Quality Summary, Sidetone, Pantalla, Cámara, Audio escritorio
+    #[serde(default)]
+    pub auto_call_summary: bool,
+    #[serde(default)]
+    pub sidetone_enabled: bool,
+    #[serde(default = "def_sidetone_vol")]
+    pub sidetone_vol: f32,
+    #[serde(default = "def_true")]
+    pub sidetone_only_in_call: bool,
+    #[serde(default = "def_share_res")]
+    pub share_res: u8, // 0=480p 1=720p 2=1080p 3=1440p 4=4K
+    #[serde(default = "def_share_fps")]
+    pub share_fps: u8, // 15 | 30 | 60
+    #[serde(default = "def_share_kbps")]
+    pub share_bitrate_kbps: u32,
+    #[serde(default = "def_true")]
+    pub share_auto_quality: bool,
+    #[serde(default = "def_true")]
+    pub share_cursor: bool,
+    #[serde(default)]
+    pub share_allow_bg: bool,
+    #[serde(default)]
+    pub share_perm: u8, // 0=todos 1=solo anfitrión
+    #[serde(default)]
+    pub cam_device: Option<String>,
+    #[serde(default = "def_cam_res")]
+    pub cam_res: u8,
+    #[serde(default = "def_share_fps")]
+    pub cam_fps: u8,
+    #[serde(default = "def_true")]
+    pub cam_self_preview: bool,
+    #[serde(default)]
+    pub cam_allow_bg: bool,
+    #[serde(default)]
+    pub desk_audio_enabled: bool,
+    #[serde(default = "def_desk_vol")]
+    pub desk_audio_vol: f32,
 }
 
 fn def_chat_width() -> f32 {
@@ -219,6 +256,24 @@ fn def_ov_alpha() -> u8 {
 
 fn def_ov_scale() -> u8 {
     1
+}
+fn def_sidetone_vol() -> f32 {
+    0.35
+}
+fn def_share_res() -> u8 {
+    2
+}
+fn def_cam_res() -> u8 {
+    1
+}
+fn def_share_fps() -> u8 {
+    30
+}
+fn def_share_kbps() -> u32 {
+    3200
+}
+fn def_desk_vol() -> f32 {
+    0.85
 }
 
 impl Default for Stored {
@@ -272,6 +327,24 @@ impl Default for Stored {
             ov_show_ping: true,
             ov_show_names: true,
             ov_autohide: false,
+            auto_call_summary: false,
+            sidetone_enabled: false,
+            sidetone_vol: 0.35,
+            sidetone_only_in_call: true,
+            share_res: 2,
+            share_fps: 30,
+            share_bitrate_kbps: 3200,
+            share_auto_quality: true,
+            share_cursor: true,
+            share_allow_bg: false,
+            share_perm: 0,
+            cam_device: None,
+            cam_res: 1,
+            cam_fps: 30,
+            cam_self_preview: true,
+            cam_allow_bg: false,
+            desk_audio_enabled: false,
+            desk_audio_vol: 0.85,
         }
     }
 }
@@ -899,6 +972,18 @@ mod tests {
             });
         assert!(has_backup);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_amigos_json_loads_beta011_defaults() {
+        let raw = r#"{"friends":[],"groups":[],"settings":{"my_name":"Alex"}}"#;
+        let parsed: Store = serde_json::from_str(raw).expect("compatible con beta7");
+        assert_eq!(parsed.settings.my_name, "Alex");
+        assert!(!parsed.settings.sidetone_enabled);
+        assert!((parsed.settings.sidetone_vol - 0.35).abs() < 1e-5);
+        assert!(parsed.settings.sidetone_only_in_call);
+        assert!(!parsed.settings.auto_call_summary);
+        assert_eq!(parsed.settings.share_fps, 30);
     }
 
     #[test]
