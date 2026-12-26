@@ -6699,7 +6699,7 @@ dependencies = [
 
 [[package]]
 name = "walkierust"
-version = "0.11.0-beta2"
+version = "0.12.0-beta1"
 dependencies = [
  "anyhow",
  "arboard",
@@ -6716,6 +6716,7 @@ dependencies = [
  "slint-build",
  "sonora",
  "tokio",
+ "windows 0.54.0",
  "winresource",
 ]
 

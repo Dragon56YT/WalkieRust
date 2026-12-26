@@ -230,7 +230,6 @@ pub struct ShareSpec {
 /// Pedido de transmitir cámara (Action::ShareCamera).
 /// Los campos de dispositivo los abrirá el backend Media Foundation (beta2);
 /// el carril de transporte ya está completo.
-#[allow(dead_code)] // se leerán al abrir el dispositivo real (beta2)
 #[derive(Clone, Debug)]
 pub struct CamSpec {
     pub dev: String, // id de cámara (cadena de plataforma)

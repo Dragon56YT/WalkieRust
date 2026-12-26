@@ -430,6 +430,7 @@ fn describe(t: &ShareTarget) -> String {
         ShareTarget::Window(w) => format!("ventana {w}"),
         ShareTarget::Region { x, y, w, h } => format!("región {x},{y} {w}×{h}"),
         ShareTarget::TestPattern => "patrón de prueba".into(),
+        ShareTarget::Camera(_) => "cámara".into(),
     }
 }
 
@@ -447,9 +448,13 @@ fn send_loop(
     let mut sent_t0 = Instant::now();
     let mut sent_n: u64 = 0;
     while !stop.load(Ordering::Relaxed) {
-        let Some(frame) = cap.recv_timeout(Duration::from_millis(500)) else {
+        let Some(mut frame) = cap.recv_timeout(Duration::from_millis(500)) else {
             continue; // sesión muerta o pausa: reintenta hasta stop
         };
+        // menos latencia: si el envío va por detrás, solo sale el más nuevo
+        while let Some(newer) = cap.try_recv() {
+            frame = newer;
+        }
         if frame.rgb.is_empty() {
             continue;
         }

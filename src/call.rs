@@ -1298,14 +1298,23 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 notify(ctx, "Entra en una llamada para encender la cámara.");
                 return;
             }
-            // El carril de cámara está completo (transporte y receptor listos);
-            // el backend de dispositivos Windows (Media Foundation) aterriza en
-            // beta2: sin enumeración no hay dispositivo que abrir.
-            let _ = spec;
-            notify(
-                ctx,
-                "Cámara: el backend de dispositivos (Media Foundation) llega en la siguiente beta; el canal de vídeo ya está completo.",
-            );
+            st.share_camera.take(); // una sola cámara: la anterior se apaga ya
+            match crate::video::share(
+                ctx.peers.clone(),
+                crate::capture::ShareTarget::Camera(spec.dev),
+                crate::protocol::Lane::Camera,
+                spec.fps.clamp(1, 30),
+                spec.w,
+                spec.h,
+                quality_of(spec.quality),
+            ) {
+                Ok(ctl) => st.share_camera = Some(ctl),
+                Err(e) => {
+                    let msg = format!("no pude encender la cámara: {e:#}");
+                    log::error(&msg);
+                    notify(ctx, &msg);
+                }
+            }
             push_share_state(ctx, st);
         }
         Action::RefreshShareList => {

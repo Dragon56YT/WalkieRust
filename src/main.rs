@@ -6,6 +6,8 @@
 
 mod audio;
 mod call;
+#[cfg(windows)]
+mod camera_mf;
 mod capture; // Beta 0.11 · Fase 3: captura de pantalla/ventana/región y cámara
 mod deeplink; // Beta 5 QoL: enlace walkie:// y instancia única
 mod diag; // Beta 0.11 · Modo Debug (laboratorio técnico): diagnóstico integrado

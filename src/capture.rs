@@ -36,6 +36,8 @@ pub enum ShareTarget {
     Region { x: i32, y: i32, w: u32, h: u32 },
     /// Patrón de prueba sintético (desarrollo/diagnóstico, sin captura real).
     TestPattern,
+    /// Cámara por su enlace simbólico de Windows.
+    Camera(String),
 }
 
 /// Ventana enumerable con título (para elegir en el diálogo «Compartir»).
@@ -93,7 +95,7 @@ impl CapCtl {
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
-    fn stopped(&self) -> bool {
+    pub(crate) fn stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
     }
 }
@@ -109,6 +111,10 @@ impl CapSession {
     /// Frame siguiente (bloqueo corto; `None` si la sesión acabó).
     pub fn recv_timeout(&self, to: Duration) -> Option<CapFrame> {
         self.rx.recv_timeout(to).ok()
+    }
+    /// Frame ya en cola, sin esperar (para quedarse solo con el más nuevo).
+    pub fn try_recv(&self) -> Option<CapFrame> {
+        self.rx.try_recv().ok()
     }
     pub fn stop(&self) {
         self.ctl.stop();
@@ -131,6 +137,15 @@ pub fn start(target: ShareTarget, fps: u8, max_w: u32, max_h: u32) -> anyhow::Re
     let period = Duration::from_micros(1_000_000u64 / fps.clamp(1, 60).max(1) as u64);
     match target {
         ShareTarget::TestPattern => spawn_test(tx, ctl.clone(), period),
+        ShareTarget::Camera(id) => {
+            #[cfg(windows)]
+            crate::camera_mf::start(id, max_w, max_h, period, tx, ctl.clone())?;
+            #[cfg(not(windows))]
+            {
+                let _ = (id, tx, max_w, max_h);
+                anyhow::bail!("la cámara solo está disponible en Windows");
+            }
+        }
         ShareTarget::Monitor(_) | ShareTarget::Window(_) | ShareTarget::Region { .. } => {
             platform::spawn_capture(target, max_w, max_h, period, tx, ctl.clone())?
         }
@@ -537,11 +552,9 @@ mod platform {
         ctx.out
     }
 
-    /// Cámaras por Media Foundation — backend pendiente (beta2): el canal ya
-    /// está completo; al aterrizar MF solo hace falta rellenar esto.
+    /// Cámaras por Media Foundation (`camera_mf`).
     pub(super) fn list_cameras() -> Vec<CamInfo> {
-        crate::log::info("cámara: backend Media Foundation pendiente (beta2)");
-        Vec::new()
+        crate::camera_mf::list()
     }
 
     // ---- captura GDI ----
@@ -706,7 +719,7 @@ mod platform {
             ShareTarget::Region { x, y, w, h } => {
                 ((*w).max(1) as i32, (*h).max(1) as i32, None, *x, *y)
             }
-            ShareTarget::TestPattern => {
+            ShareTarget::TestPattern | ShareTarget::Camera(_) => {
                 unreachable!("el patrón de prueba no pasa por la plataforma")
             }
         };

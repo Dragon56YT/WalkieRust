@@ -1,6 +1,6 @@
 [package]
 name = "walkierust"
-version = "0.11.0-beta2"
+version = "0.12.0-beta1"
 edition = "2021"
 authors = ["Dragon56YT"]
 license-file = "LICENSE"
@@ -28,6 +28,10 @@ blake3 = "1.8.9"
 png = "0.18.1"
 # Beta 0.11 · Video: JPEG intra (MJPEG-style) para vídeo — ya está en el grafo (arboard/slint), 0 descargas.
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+# Cámara (Media Foundation). Ya en Cargo.lock por cpal: 0 descargas extra.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.54", features = ["Win32_Foundation", "Win32_Media_MediaFoundation", "Win32_System_Com"] }
 
 [build-dependencies]
 slint-build = "1"
