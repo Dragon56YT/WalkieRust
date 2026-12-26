@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="assets/icon.png" alt="WalkieRust" width="128"/>
+<img src="assets/icon.png" alt="WalkieRust" width="256"/>
 
 # WalkieRust
 
