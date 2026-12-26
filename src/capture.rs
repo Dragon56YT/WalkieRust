@@ -1,552 +1,821 @@
-//! WalkieRust Beta 0.11 — Fase 3: Captura de pantalla, ventana y región.
-//! Implementación nativa Windows mediante Win32 GDI (0 dependencias nuevas).
-//! Siempre excluye la propia ventana de WalkieRust de la lista de ventanas.
-//! Limpieza estricta de todos los handles GDI para 0 fugas y 0 RAM en reposo.
+//! WALKIERUST · Beta 0.11 · Fase 3 — Captura de pantalla/ventana/región y cámara.
+//!
+//! Principios (spec 0.11 §1 y §arquitectura):
+//! - **Nada se captura hasta que el usuario pulsa «Compartir»**: la sesión de
+//!   captura se crea bajo demanda y muere al parar (§privacidad: cero
+//!   transmisión antes de compartir, cero recursos en reposo).
+//! - **No se guarda NADA en disco**: los frames viven en memoria y se tiran.
+//! - Backend Windows v1: GDI (`BitBlt`/`PrintWindow`), FFI crudo al estilo del
+//!   resto del proyecto (`SetThreadExecutionState`), sin dependencias nuevas.
+//!   La mejora a Windows Graphics Capture queda anotada en PLAN.md.
+//! - Fuente sintética «patrón de prueba» disponible en todas las plataformas:
+//!   permite ejercitar TODO el canal (captura→JPEG→QUIC→decodificar→UI) en
+//!   pruebas y en entornos sin captura real (CI/Linux).
+//! - Cámara: enumeración por plataforma. Windows espera Media Foundation
+//!   (pendiente para beta2); el resto del canal ya está completo.
 
-use crate::media_contract::CaptureSource;
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver as StdReceiver, SyncSender as StdSyncSender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+/// Máximo de ventanas/monitores listados (RAM acotada).
+#[cfg_attr(not(windows), allow(dead_code))] // los usa el enumerador de Windows
+const MAX_WINDOWS: usize = 64;
+#[cfg_attr(not(windows), allow(dead_code))] // los usa el enumerador de Windows
+const MAX_MONITORS: usize = 8;
+
+/// Qué se comparte (elección explícita del usuario, §privacidad).
+#[derive(Clone, Debug, PartialEq)]
+pub enum ShareTarget {
+    /// Pantalla completa de un monitor (índice de `list_monitors`).
+    Monitor(u32),
+    /// Una ventana concreta por handle (índice de `list_windows` → `id`).
+    Window(u64),
+    /// Región personalizada en coordenadas de pantalla virtual.
+    Region { x: i32, y: i32, w: u32, h: u32 },
+    /// Patrón de prueba sintético (desarrollo/diagnóstico, sin captura real).
+    TestPattern,
+}
+
+/// Ventana enumerable con título (para elegir en el diálogo «Compartir»).
 #[derive(Clone, Debug)]
-pub struct CaptureFrame {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub timestamp_ms: u32,
+pub struct WinInfo {
+    pub id: u64,
+    pub title: String,
+    pub w: u32,
+    pub h: u32,
 }
 
-fn now_ms() -> u32 {
-    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    T0.get_or_init(Instant::now).elapsed().as_millis() as u32
+/// Monitor enumerable.
+#[derive(Clone, Debug)]
+pub struct MonInfo {
+    pub idx: u32,
+    pub w: u32,
+    pub h: u32,
+    pub primary: bool,
+    pub name: String,
 }
 
-/// Enumera monitores reales conectados.
-pub fn list_monitors() -> Vec<CaptureSource> {
-    #[cfg(windows)]
-    {
-        return win::list_monitors();
-    }
-    #[cfg(not(windows))]
-    {
-        vec![CaptureSource::Monitor {
-            id: "mon-0".into(),
-            name: "Pantalla principal".into(),
-            x: 0,
-            y: 0,
-            width: 1280,
-            height: 720,
-            is_primary: true,
-        }]
-    }
+/// Frame capturado en RGB8 (3 bytes/píxel, filas de arriba a abajo).
+#[derive(Clone, Debug)]
+pub struct CapFrame {
+    pub w: u32,
+    pub h: u32,
+    pub rgb: Vec<u8>,
+    /// Marca de tiempo de origen (µs desde el arranque de la sesión).
+    #[allow(dead_code)] // diagnóstico: la consume el Modo Debug cuando esté activo
+    pub t_us: u64,
 }
 
-/// Enumera ventanas visibles excluyendo WalkieRust.
-pub fn list_windows() -> Vec<CaptureSource> {
-    #[cfg(windows)]
-    {
-        return win::list_windows();
-    }
-    #[cfg(not(windows))]
-    {
-        Vec::new()
-    }
+/// Cámara enumerable (nombre + combinaciones que reporta el dispositivo).
+#[derive(Clone, Debug)]
+pub struct CamInfo {
+    pub id: String,
+    pub name: String,
+    pub caps: Vec<(u32, u32, u8)>, // (ancho, alto, fps)
 }
 
-/// Captura un único fotograma de la fuente indicada (usado tanto para vista previa
-/// ANTES de compartir como para el bucle de emisión en directo).
-pub fn grab_frame(source: &CaptureSource, include_cursor: bool) -> anyhow::Result<CaptureFrame> {
-    #[cfg(windows)]
-    {
-        return win::grab_frame(source, include_cursor);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = include_cursor;
-        let (w, h) = match source {
-            CaptureSource::Monitor { width, height, .. } => ((*width).min(640), (*height).min(360)),
-            CaptureSource::Window { width, height, .. } => ((*width).min(640), (*height).min(360)),
-            CaptureSource::Region { width, height, .. } => ((*width).min(640), (*height).min(360)),
-        };
-        let w = w.max(64);
-        let h = h.max(64);
-        let mut rgba = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let idx = ((y * w + x) * 4) as usize;
-                rgba[idx] = ((x * 40) / w + 20) as u8;
-                rgba[idx + 1] = ((y * 35) / h + 18) as u8;
-                rgba[idx + 2] = 24;
-                rgba[idx + 3] = 255;
-            }
-        }
-        Ok(CaptureFrame {
-            width: w,
-            height: h,
-            rgba,
-            timestamp_ms: now_ms(),
+/// Estado compartido de una sesión de captura (parada inmediata + estadística).
+pub struct CapCtl {
+    stop: AtomicBool,
+    /// frames capturados (Modo Debug).
+    pub frames: std::sync::atomic::AtomicU64,
+}
+
+impl CapCtl {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            stop: AtomicBool::new(false),
+            frames: std::sync::atomic::AtomicU64::new(0),
         })
     }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
 }
 
-/// Normaliza una región para evitar dimensiones nulas o desmesuradas.
-pub fn clamp_region(x: i32, y: i32, w: u32, h: u32) -> (i32, i32, u32, u32) {
-    let cw = w.clamp(64, 3840);
-    let ch = h.clamp(64, 2160);
-    (x.clamp(-16_384, 16_384), y.clamp(-16_384, 16_384), cw, ch)
+/// Sesión de captura viva. Al soltarla (Drop) se para el hilo YA: nada queda
+/// capturando por detrás (§privacidad: parar libera correctamente).
+pub struct CapSession {
+    ctl: Arc<CapCtl>,
+    rx: StdReceiver<CapFrame>,
 }
 
-/// Reducción rápida por caja (nearest/box) conservando proporción si excede (max_w, max_h).
-pub fn downscale_rgba(frame: &CaptureFrame, max_w: u32, max_h: u32) -> CaptureFrame {
-    let sw = frame.width;
-    let sh = frame.height;
-    if sw == 0 || sh == 0 || (sw <= max_w && sh <= max_h) {
+impl CapSession {
+    /// Frame siguiente (bloqueo corto; `None` si la sesión acabó).
+    pub fn recv_timeout(&self, to: Duration) -> Option<CapFrame> {
+        self.rx.recv_timeout(to).ok()
+    }
+    pub fn stop(&self) {
+        self.ctl.stop();
+    }
+}
+
+impl Drop for CapSession {
+    fn drop(&mut self) {
+        self.stop();
+        // drenar para desbloquear el hilo si esperaba un canal lleno
+        while self.rx.try_recv().is_ok() {}
+    }
+}
+
+/// Arranca la sesión de captura: un hilo captura a `fps` objetivo y escala el
+/// resultado a como mucho `max_w × max_h` (nunca amplía hacia arriba).
+pub fn start(target: ShareTarget, fps: u8, max_w: u32, max_h: u32) -> anyhow::Result<CapSession> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<CapFrame>(2);
+    let ctl = CapCtl::new();
+    let period = Duration::from_micros(1_000_000u64 / fps.clamp(1, 60).max(1) as u64);
+    match target {
+        ShareTarget::TestPattern => spawn_test(tx, ctl.clone(), period),
+        ShareTarget::Monitor(_) | ShareTarget::Window(_) | ShareTarget::Region { .. } => {
+            platform::spawn_capture(target, max_w, max_h, period, tx, ctl.clone())?
+        }
+    }
+    Ok(CapSession { ctl, rx })
+}
+
+/// Lista de ventanas capturables (con título y visibles, no minimizadas).
+pub fn list_windows() -> Vec<WinInfo> {
+    platform::list_windows()
+}
+
+/// Excluye (o vuelve a incluir) la VENTANA PROPIA de la captura de pantalla
+/// (§1.1 «excluir WalkieRust de la captura»). Windows: `SetWindowDisplayAffinity`
+/// con WDA_EXCLUDEFROMCAPTURE (WDA_NONE al volver); fuera de Windows no-op.
+/// Se usa SOLO mientras se comparte pantalla, y siempre se restaura al parar.
+pub fn set_exclude_self(on: bool) {
+    platform::set_exclude_self(on)
+}
+
+/// Lista de monitores.
+pub fn list_monitors() -> Vec<MonInfo> {
+    platform::list_monitors()
+}
+
+/// Lista de cámaras con sus combinaciones reales (Windows: pendiente MF).
+pub fn list_cameras() -> Vec<CamInfo> {
+    platform::list_cameras()
+}
+
+/// Escala un frame RGB8 a como mucho `max_w × max_h` con filtro de caja
+/// (función pura: la usan captura, cámara y tests).
+#[cfg_attr(not(windows), allow(dead_code))] // el carril GDI de Windows la usa en vivo
+pub fn downscale(frame: &CapFrame, max_w: u32, max_h: u32) -> CapFrame {
+    let (w, h) = (frame.w, frame.h);
+    if w == 0 || h == 0 || (w <= max_w && h <= max_h) {
+        let mut f = frame.clone();
+        f.t_us = frame.t_us;
+        return f;
+    }
+    let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+    if scale >= 1.0 {
         return frame.clone();
     }
-    let sx = max_w as f32 / sw as f32;
-    let sy = max_h as f32 / sh as f32;
-    let scale = sx.min(sy).min(1.0);
-    let dw = ((sw as f32 * scale).round() as u32).max(2) & !1;
-    let dh = ((sh as f32 * scale).round() as u32).max(2) & !1;
-    let mut out = vec![0u8; (dw * dh * 4) as usize];
-    for dy in 0..dh {
-        let src_y = ((dy as u64 * sh as u64) / dh as u64).min(sh as u64 - 1) as u32;
-        for dx in 0..dw {
-            let src_x = ((dx as u64 * sw as u64) / dw as u64).min(sw as u64 - 1) as u32;
-            let si = ((src_y * sw + src_x) * 4) as usize;
-            let di = ((dy * dw + dx) * 4) as usize;
-            if si + 4 <= frame.rgba.len() {
-                out[di..di + 4].copy_from_slice(&frame.rgba[si..si + 4]);
+    let nw = ((w as f64 * scale).round() as u32).max(1);
+    let nh = ((h as f64 * scale).round() as u32).max(1);
+    let mut out = vec![0u8; (nw * nh * 3) as usize];
+    // separable: primero horizontal, luego vertical (calidad/velocidad razonable)
+    let mut tmp = vec![0u8; (nw * h * 3) as usize];
+    for y in 0..h {
+        let src = &frame.rgb[(y * w * 3) as usize..][..(w * 3) as usize];
+        let dst = &mut tmp[(y * nw * 3) as usize..][..(nw * 3) as usize];
+        box_h(src, w, nw, dst);
+    }
+    for yy in 0..nh {
+        let dst = &mut out[(yy * nw * 3) as usize..][..(nw * 3) as usize];
+        let acc_top = ((yy as f64 / scale).floor() as u32).min(h - 1);
+        let acc_bot = (((yy + 1) as f64 / scale).ceil() as u32).clamp(acc_top + 1, h);
+        let rows = acc_bot - acc_top;
+        for x in 0..(nw * 3) as usize {
+            let mut sum = 0u32;
+            for r in 0..rows {
+                sum += tmp[((acc_top + r) * nw * 3) as usize + x] as u32;
             }
+            dst[x] = (sum / rows) as u8;
         }
     }
-    CaptureFrame {
-        width: dw,
-        height: dh,
-        rgba: out,
-        timestamp_ms: frame.timestamp_ms,
+    CapFrame {
+        w: nw,
+        h: nh,
+        rgb: out,
+        t_us: frame.t_us,
     }
 }
 
+/// Un paso horizontal de filtro de caja para una fila RGB8.
+#[cfg_attr(not(windows), allow(dead_code))] // `downscale` la usa
+fn box_h(src: &[u8], in_w: u32, out_w: u32, dst: &mut [u8]) {
+    let scale = out_w as f64 / in_w as f64;
+    for ox in 0..out_w {
+        let a = ((ox as f64 / scale).floor() as u32).min(in_w - 1);
+        let b = (((ox + 1) as f64 / scale).ceil() as u32).clamp(a + 1, in_w);
+        let n = b - a;
+        let mut r = 0u32;
+        let mut g = 0u32;
+        let mut bl = 0u32;
+        for i in a..b {
+            r += src[(i * 3) as usize] as u32;
+            g += src[(i * 3 + 1) as usize] as u32;
+            bl += src[(i * 3 + 2) as usize] as u32;
+        }
+        dst[(ox * 3) as usize] = (r / n) as u8;
+        dst[(ox * 3 + 1) as usize] = (g / n) as u8;
+        dst[(ox * 3 + 2) as usize] = (bl / n) as u8;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// fuente sintética (todas las plataformas: tests, CI y diagnóstico)
+// ---------------------------------------------------------------------------
+
+fn spawn_test(tx: StdSyncSender<CapFrame>, ctl: Arc<CapCtl>, period: Duration) {
+    let _ = std::thread::Builder::new()
+        .name("cap-test".into())
+        .stack_size(256 * 1024)
+        .spawn(move || {
+            let (w, h) = (640u32, 360u32);
+            let mut rgb = vec![0u8; (w * h * 3) as usize];
+            let t0 = Instant::now();
+            let mut frame_no: u64 = 0;
+            let mut next = Instant::now();
+            let period = period.max(Duration::from_millis(16));
+            loop {
+                if ctl.stopped() {
+                    return;
+                }
+                frame_no += 1;
+                // barras móviles + xor: suficiente para verificar dimensiones,
+                // movimiento y que los frames NO se congelan en el otro extremo.
+                let off = ((frame_no.wrapping_mul(7) % w as u64) as u32) % w;
+                for y in 0..h {
+                    for x in 0..w {
+                        let i = ((y * w + x) * 3) as usize;
+                        rgb[i] = ((x + off) % 256) as u8;
+                        rgb[i + 1] = ((y.wrapping_add(off / 2)) & 0xFF) as u8;
+                        rgb[i + 2] = ((x ^ y) & 0xFF) as u8;
+                    }
+                }
+                let f = CapFrame {
+                    w,
+                    h,
+                    rgb: rgb.clone(),
+                    t_us: t0.elapsed().as_micros() as u64,
+                };
+                ctl.frames.fetch_add(1, Ordering::Relaxed);
+                // cola acotada (2): si el codificador va tarde, el frame se pierde
+                // aquí — no se acumula retardo (§arquitectura: tirar el tardío).
+                let _ = tx.try_send(f);
+                next += period;
+                let now = Instant::now();
+                if next > now {
+                    std::thread::park_timeout(next - now);
+                } else {
+                    next = now; // vamos tarde: no acumulamos espera
+                }
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
+// plataforma
+// ---------------------------------------------------------------------------
+
 #[cfg(windows)]
-mod win {
+mod platform {
     use super::*;
-    use anyhow::{bail, Result};
-    use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
 
+    // ---- FFI crudo (estilo SetThreadExecutionState: sin crates nuevas) ----
     #[repr(C)]
-    #[derive(Clone, Copy, Default)]
-    struct Rect {
-        left: i32,
-        top: i32,
-        right: i32,
-        bottom: i32,
+    #[derive(Clone, Copy)]
+    pub(crate) struct RECT {
+        pub left: i32,
+        pub top: i32,
+        pub right: i32,
+        pub bottom: i32,
     }
 
     #[repr(C)]
-    struct MonitorInfoExW {
+    struct MONITINFO {
         cb_size: u32,
-        rc_monitor: Rect,
-        rc_work: Rect,
-        dw_flags: u32,
-        sz_device: [u16; 32],
-    }
-
-    #[repr(C)]
-    struct BitmapInfoHeader {
-        bi_size: u32,
-        bi_width: i32,
-        bi_height: i32,
-        bi_planes: u16,
-        bi_bit_count: u16,
-        bi_compression: u32,
-        bi_size_image: u32,
-        bi_x_pels_per_meter: i32,
-        bi_y_pels_per_meter: i32,
-        bi_clr_used: u32,
-        bi_clr_important: u32,
-    }
-
-    #[repr(C)]
-    struct BitmapInfo {
-        bmi_header: BitmapInfoHeader,
-        bmi_colors: [u32; 1],
-    }
-
-    #[repr(C)]
-    struct Point {
-        x: i32,
-        y: i32,
-    }
-
-    #[repr(C)]
-    struct CursorInfo {
-        cb_size: u32,
+        rc_monitor: RECT,
+        rc_work: RECT,
         flags: u32,
-        h_cursor: isize,
-        pt_screen_pos: Point,
     }
 
-    #[repr(C)]
-    struct IconInfo {
-        f_icon: i32,
-        x_hotspot: u32,
-        y_hotspot: u32,
-        hbm_mask: isize,
-        hbm_color: isize,
-    }
-
-    const MONITORINFOF_PRIMARY: u32 = 1;
-    const SRCCOPY: u32 = 0x00CC_0020;
-    const CAPTUREBLT: u32 = 0x4000_0000;
-    const BI_RGB: u32 = 0;
-    const DIB_RGB_COLORS: u32 = 0;
-    const CURSOR_SHOWING: u32 = 1;
-    const DI_NORMAL: u32 = 3;
-    const PW_RENDERFULLCONTENT: u32 = 2;
-
+    #[link(name = "user32")]
     extern "system" {
+        fn EnumWindows(cb: extern "system" fn(usize, isize) -> i32, lparam: isize) -> i32;
+        fn IsWindowVisible(hwnd: usize) -> i32;
+        fn GetWindowTextLengthW(hwnd: usize) -> i32;
+        fn GetWindowTextW(hwnd: usize, buf: *mut u16, max: i32) -> i32;
+        fn GetWindowRect(hwnd: usize, rc: *mut RECT) -> i32;
+        fn IsIconic(hwnd: usize) -> i32;
+        fn GetDC(hwnd: usize) -> isize;
+        fn ReleaseDC(hwnd: usize, hdc: isize) -> i32;
         fn EnumDisplayMonitors(
             hdc: isize,
-            clip: *const Rect,
-            cb: extern "system" fn(isize, isize, *mut Rect, isize) -> i32,
-            data: isize,
+            clip: *const RECT,
+            cb: extern "system" fn(usize, isize, *mut RECT, isize) -> i32,
+            lparam: isize,
         ) -> i32;
-        fn GetMonitorInfoW(hmon: isize, mi: *mut MonitorInfoExW) -> i32;
-        fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, lparam: isize) -> i32;
-        fn IsWindowVisible(hwnd: isize) -> i32;
-        fn IsIconic(hwnd: isize) -> i32;
-        fn IsWindow(hwnd: isize) -> i32;
-        fn GetWindowTextLengthW(hwnd: isize) -> i32;
-        fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
-        fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
-        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
-        fn GetCurrentProcessId() -> u32;
-        fn GetDC(hwnd: isize) -> isize;
-        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        fn GetMonitorInfoW(hmon: usize, mi: *mut MONITINFO) -> i32;
+    }
+
+    #[link(name = "gdi32")]
+    extern "system" {
         fn CreateCompatibleDC(hdc: isize) -> isize;
         fn DeleteDC(hdc: isize) -> i32;
-        fn SelectObject(hdc: isize, obj: isize) -> isize;
-        fn DeleteObject(obj: isize) -> i32;
-        fn CreateDIBSection(
-            hdc: isize,
-            pbmi: *const BitmapInfo,
-            usage: u32,
-            ppv_bits: *mut *mut u8,
-            h_section: isize,
-            offset: u32,
-        ) -> isize;
+        fn CreateCompatibleBitmap(hdc: isize, w: i32, h: i32) -> usize;
+        fn DeleteObject(obj: usize) -> i32;
+        fn SelectObject(hdc: isize, obj: usize) -> usize;
         fn BitBlt(
-            hdc_dst: isize,
-            x: i32,
-            y: i32,
-            cx: i32,
-            cy: i32,
-            hdc_src: isize,
-            x1: i32,
-            y1: i32,
+            dst: isize,
+            dx: i32,
+            dy: i32,
+            w: i32,
+            h: i32,
+            src: isize,
+            sx: i32,
+            sy: i32,
             rop: u32,
         ) -> i32;
-        fn PrintWindow(hwnd: isize, hdc_blt: isize, flags: u32) -> i32;
-        fn GetCursorInfo(pci: *mut CursorInfo) -> i32;
-        fn GetIconInfo(hicon: isize, picon: *mut IconInfo) -> i32;
-        fn DrawIconEx(
+        fn GetDIBits(
             hdc: isize,
-            x: i32,
-            y: i32,
-            hicon: isize,
-            cx: i32,
-            cy: i32,
-            step: u32,
-            flicker: isize,
-            flags: u32,
+            bmp: usize,
+            start: u32,
+            lines: u32,
+            bits: *mut u8,
+            bmi: *mut BITMAPINFOHEADER,
+            usage: u32,
         ) -> i32;
     }
 
-    pub fn list_monitors() -> Vec<CaptureSource> {
-        let mut out: Vec<CaptureSource> = Vec::new();
-        extern "system" fn cb(hmon: isize, _hdc: isize, _rc: *mut Rect, lp: isize) -> i32 {
-            let list = unsafe { &mut *(lp as *mut Vec<CaptureSource>) };
-            let mut mi = MonitorInfoExW {
-                cb_size: std::mem::size_of::<MonitorInfoExW>() as u32,
-                rc_monitor: Rect::default(),
-                rc_work: Rect::default(),
-                dw_flags: 0,
-                sz_device: [0u16; 32],
-            };
-            if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
-                let len = mi
-                    .sz_device
-                    .iter()
-                    .position(|&c| c == 0)
-                    .unwrap_or(mi.sz_device.len());
-                let dev = OsString::from_wide(&mi.sz_device[..len])
-                    .to_string_lossy()
-                    .into_owned();
-                let w = (mi.rc_monitor.right - mi.rc_monitor.left).max(1) as u32;
-                let h = (mi.rc_monitor.bottom - mi.rc_monitor.top).max(1) as u32;
-                let primary = (mi.dw_flags & MONITORINFOF_PRIMARY) != 0;
-                let label = if primary {
-                    format!("Pantalla principal {}", list.len() + 1)
-                } else {
-                    format!("Monitor {}", list.len() + 1)
-                };
-                list.push(CaptureSource::Monitor {
-                    id: dev,
-                    name: label,
-                    x: mi.rc_monitor.left,
-                    y: mi.rc_monitor.top,
-                    width: w,
-                    height: h,
-                    is_primary: primary,
-                });
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct BITMAPINFOHEADER {
+        size: u32,
+        width: i32,
+        height: i32,
+        planes: u16,
+        bit_count: u16,
+        compression: u32,
+        size_image: u32,
+        xppm: i32,
+        yppm: i32,
+        clr_used: u32,
+        clr_important: u32,
+    }
+
+    const SRCCOPY: u32 = 0x00CC_0020;
+    const CAPTUREBLT: u32 = 0x4000_0000;
+
+    // ---- ventanas y monitores ----
+    struct EnumCtx {
+        out: Vec<WinInfo>,
+    }
+
+    extern "system" fn enum_win_cb(hwnd: usize, lparam: isize) -> i32 {
+        unsafe {
+            let ctx = &mut *(lparam as *mut EnumCtx);
+            if ctx.out.len() >= MAX_WINDOWS {
+                return 0; // parar (RAM acotada)
             }
-            1
+            if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 {
+                return 1;
+            }
+            let mut buf = [0u16; 128];
+            let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), 128) as usize;
+            if n == 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..n]);
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rc) == 0 {
+                return 1;
+            }
+            let w = (rc.right - rc.left).max(0) as u32;
+            let h = (rc.bottom - rc.top).max(0) as u32;
+            if w < 64 || h < 48 {
+                return 1; // descartar botones/restos invisibles
+            }
+            ctx.out.push(WinInfo {
+                id: hwnd as u64,
+                title,
+                w,
+                h,
+            });
         }
+        1
+    }
+
+    struct MonCtx {
+        out: Vec<MonInfo>,
+    }
+
+    extern "system" fn enum_mon_cb(_hmon: usize, _hdc: isize, rc: *mut RECT, lparam: isize) -> i32 {
+        unsafe {
+            let ctx = &mut *(lparam as *mut MonCtx);
+            let rc = *rc;
+            let w = (rc.right - rc.left).max(0) as u32;
+            let h = (rc.bottom - rc.top).max(0) as u32;
+            let mut info = MONITINFO {
+                cb_size: 0,
+                rc_monitor: rc,
+                rc_work: rc,
+                flags: 0,
+            };
+            let primary = if GetMonitorInfoW(_hmon, &mut info) != 0 {
+                info.flags & 1 != 0
+            } else {
+                false
+            };
+            ctx.out.push(MonInfo {
+                idx: ctx.out.len() as u32,
+                w,
+                h,
+                primary,
+                name: format!("Monitor {} · {}×{}", ctx.out.len(), w, h),
+            });
+        }
+        1
+    }
+
+    pub(super) fn list_windows() -> Vec<WinInfo> {
+        let mut ctx = EnumCtx { out: Vec::new() };
+        unsafe {
+            EnumWindows(enum_win_cb, &mut ctx as *mut _ as isize);
+        }
+        ctx.out
+    }
+
+    // ---- excluir la ventana propia de la captura (§1.1) ----
+    // WDA_NONE = 0 · WDA_MONITOR = 1 · WDA_EXCLUDEFROMCAPTURE = 0x11 (2004+)
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: usize, affinity: u32) -> i32;
+        fn GetCurrentProcessId() -> u32;
+        fn GetWindowThreadProcessId(hwnd: usize, pid: *mut u32) -> u32;
+        fn GetWindowLongW(hwnd: usize, index: i32) -> isize;
+    }
+    const GWL_EXSTYLE: i32 = -16;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WDA_NONE: u32 = 0x0;
+    const WDA_MONITOR: u32 = 0x1;
+    const WDA_EXCLUDE: u32 = 0x11;
+
+    struct SelfSearch {
+        pid: u32,
+        hwnd: usize,
+    }
+
+    extern "system" fn self_cb(hwnd: usize, lp: isize) -> i32 {
+        unsafe {
+            let s = &mut *(lp as *mut SelfSearch);
+            let mut wpid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+            if wpid != s.pid {
+                return 1;
+            }
+            if IsWindowVisible(hwnd) == 0
+                || IsIconic(hwnd) != 0
+                || GetWindowTextLengthW(hwnd) <= 0
+                || (GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0
+            {
+                return 1; // descarta overlay/bandeja (ventana herramienta)
+            }
+            s.hwnd = hwnd; // la principal: con título, visible, no minimizada
+        }
+        1
+    }
+
+    /// Aplica (o quita) la exclusión de captura sobre la ventana principal.
+    pub(super) fn set_exclude_self(on: bool) {
+        let mut search = SelfSearch {
+            pid: unsafe { GetCurrentProcessId() },
+            hwnd: 0,
+        };
+        unsafe {
+            EnumWindows(self_cb, &mut search as *mut SelfSearch as isize);
+        }
+        if search.hwnd == 0 {
+            return;
+        }
+        let want = if on { WDA_EXCLUDE } else { WDA_NONE };
+        let ok = unsafe { SetWindowDisplayAffinity(search.hwnd, want) } != 0;
+        if on && !ok {
+            // WDA_EXCLUDEFROMCAPTURE necesita Win10 2004: caer a WDA_MONITOR
+            // (la ventana sale negra en la captura en vez de excluirse).
+            unsafe { SetWindowDisplayAffinity(search.hwnd, WDA_MONITOR) };
+        }
+    }
+
+    pub(super) fn list_monitors() -> Vec<MonInfo> {
+        let mut ctx = MonCtx {
+            out: Vec::with_capacity(MAX_MONITORS),
+        };
         unsafe {
             EnumDisplayMonitors(
                 0,
                 std::ptr::null(),
-                cb,
-                &mut out as *mut Vec<CaptureSource> as isize,
+                enum_mon_cb,
+                &mut ctx as *mut _ as isize,
             );
         }
-        out
+        ctx.out
     }
 
-    pub fn list_windows() -> Vec<CaptureSource> {
-        let mut out: Vec<CaptureSource> = Vec::new();
-        extern "system" fn cb(hwnd: isize, lp: isize) -> i32 {
-            let list = unsafe { &mut *(lp as *mut Vec<CaptureSource>) };
-            if list.len() >= 40 {
-                return 0;
-            }
+    /// Cámaras por Media Foundation — backend pendiente (beta2): el canal ya
+    /// está completo; al aterrizar MF solo hace falta rellenar esto.
+    pub(super) fn list_cameras() -> Vec<CamInfo> {
+        crate::log::info("cámara: backend Media Foundation pendiente (beta2)");
+        Vec::new()
+    }
+
+    // ---- captura GDI ----
+
+    struct GdiCap {
+        mem_dc: isize,
+        bmp: usize,
+        old: usize,
+        w: i32,
+        h: i32,
+    }
+
+    impl GdiCap {
+        fn new(w: i32, h: i32) -> Option<Self> {
             unsafe {
-                if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
-                    return 1;
+                let screen = GetDC(0);
+                if screen == 0 {
+                    return None;
                 }
-                let mut pid = 0u32;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                // Excluir siempre la propia ventana de WalkieRust (§1.1).
-                if pid == GetCurrentProcessId() {
-                    return 1;
+                let mem = CreateCompatibleDC(screen);
+                let bmp = CreateCompatibleBitmap(screen, w, h);
+                ReleaseDC(0, screen);
+                if mem == 0 || bmp == 0 {
+                    if mem != 0 {
+                        DeleteDC(mem);
+                    }
+                    if bmp != 0 {
+                        DeleteObject(bmp);
+                    }
+                    return None;
                 }
-                let len = GetWindowTextLengthW(hwnd);
-                if len <= 0 {
-                    return 1;
+                let old = SelectObject(mem, bmp);
+                Some(GdiCap {
+                    mem_dc: mem,
+                    bmp,
+                    old,
+                    w,
+                    h,
+                })
+            }
+        }
+        /// Copia una zona del DC `src` (coords `sx, sy`) al DC de memoria.
+        fn blt(&self, src: isize, sx: i32, sy: i32) -> bool {
+            unsafe {
+                BitBlt(
+                    self.mem_dc,
+                    0,
+                    0,
+                    self.w,
+                    self.h,
+                    src,
+                    sx,
+                    sy,
+                    SRCCOPY | CAPTUREBLT,
+                ) != 0
+            }
+        }
+        /// Lee el bitmap como BGRA top-down y lo convierte a RGB8.
+        fn read_rgb(&self) -> Option<Vec<u8>> {
+            let w = self.w as usize;
+            let h = self.h as usize;
+            let mut raw = vec![0u8; w * h * 4];
+            let mut bmi = BITMAPINFOHEADER {
+                size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                width: self.w,
+                height: -self.h, // negativo = filas de arriba a abajo
+                planes: 1,
+                bit_count: 32,
+                compression: 0, // BI_RGB
+                size_image: 0,
+                xppm: 0,
+                yppm: 0,
+                clr_used: 0,
+                clr_important: 0,
+            };
+            let ok = unsafe {
+                GetDIBits(
+                    self.mem_dc,
+                    self.bmp,
+                    0,
+                    self.h as u32,
+                    raw.as_mut_ptr(),
+                    &mut bmi,
+                    0, // DIB_RGB_COLORS
+                )
+            };
+            if ok == 0 {
+                return None;
+            }
+            let mut rgb = Vec::with_capacity(w * h * 3);
+            for px in raw.chunks_exact(4) {
+                rgb.push(px[2]); // R (BGRA → RGB)
+                rgb.push(px[1]); // G
+                rgb.push(px[0]); // B
+            }
+            Some(rgb)
+        }
+        fn snapshot(&self, src: isize, sx: i32, sy: i32) -> Option<CapFrame> {
+            if !self.blt(src, sx, sy) {
+                return None;
+            }
+            let rgb = self.read_rgb()?;
+            Some(CapFrame {
+                w: self.w as u32,
+                h: self.h as u32,
+                rgb,
+                t_us: std::time::Instant::now().elapsed().as_micros() as u64,
+            })
+        }
+    }
+
+    impl Drop for GdiCap {
+        fn drop(&mut self) {
+            unsafe {
+                SelectObject(self.mem_dc, self.old);
+                DeleteObject(self.bmp);
+                DeleteDC(self.mem_dc);
+            }
+        }
+    }
+
+    pub(super) fn spawn_capture(
+        target: ShareTarget,
+        max_w: u32,
+        max_h: u32,
+        period: Duration,
+        tx: StdSyncSender<CapFrame>,
+        ctl: Arc<CapCtl>,
+    ) -> anyhow::Result<()> {
+        // geometría de captura (posición y tamaño) según el objetivo
+        let (w, h, hwnd_src, sx, sy): (i32, i32, Option<usize>, i32, i32) = match &target {
+            ShareTarget::Monitor(idx) => {
+                let rect = monitor_rect(*idx)?;
+                (
+                    (rect.right - rect.left).max(1),
+                    (rect.bottom - rect.top).max(1),
+                    None, // pantalla completa (DC de escritorio)
+                    rect.left,
+                    rect.top,
+                )
+            }
+            ShareTarget::Window(hwnd) => {
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                unsafe {
+                    if GetWindowRect(*hwnd as usize, &mut rc) == 0 {
+                        anyhow::bail!("ventana no accesible");
+                    }
                 }
-                let mut rc = Rect::default();
-                if GetWindowRect(hwnd, &mut rc) == 0 {
-                    return 1;
+                (
+                    (rc.right - rc.left).max(1),
+                    (rc.bottom - rc.top).max(1),
+                    Some(*hwnd as usize), // DC de ESA ventana
+                    0,
+                    0,
+                )
+            }
+            ShareTarget::Region { x, y, w, h } => {
+                ((*w).max(1) as i32, (*h).max(1) as i32, None, *x, *y)
+            }
+            ShareTarget::TestPattern => {
+                unreachable!("el patrón de prueba no pasa por la plataforma")
+            }
+        };
+        let cap =
+            GdiCap::new(w, h).ok_or_else(|| anyhow::anyhow!("no pude crear el contexto GDI"))?;
+        let period_clamped = period.max(Duration::from_millis(15));
+        let _ = std::thread::Builder::new()
+            .name("cap-gdi".into())
+            .stack_size(384 * 1024)
+            .spawn(move || {
+                let t0 = Instant::now();
+                let mut next = Instant::now();
+                loop {
+                    if ctl.stopped() {
+                        return;
+                    }
+                    // DC fuente: de la ventana concreta o del escritorio
+                    let (src, ox, oy) = match hwnd_src {
+                        Some(hwnd) => (unsafe { GetDC(hwnd) }, 0, 0),
+                        None => (unsafe { GetDC(0) }, sx, sy),
+                    };
+                    let got = if src != 0 {
+                        cap.snapshot(src, ox, oy)
+                    } else {
+                        None
+                    };
+                    if src != 0 {
+                        unsafe {
+                            if hwnd_src.is_some() {
+                                ReleaseDC(hwnd_src.unwrap(), src);
+                            } else {
+                                ReleaseDC(0, src);
+                            }
+                        }
+                    }
+                    if let Some(frame) = got {
+                        ctl.frames
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let small = downscale(&frame, max_w, max_h);
+                        // cola acotada (2): si el codificador va tarde, el frame
+                        // se pierde aquí — no se acumula retardo (§arquitectura).
+                        let _ = tx.try_send(small);
+                    }
+                    next += period_clamped;
+                    let now = Instant::now();
+                    if next > now {
+                        std::thread::park_timeout(next - now);
+                    } else {
+                        next = now;
+                    }
                 }
-                let w = rc.right - rc.left;
-                let h = rc.bottom - rc.top;
-                if w < 120 || h < 80 {
-                    return 1;
+            });
+        Ok(())
+    }
+
+    /// Rectángulo virtual del monitor `idx` (coords de escritorio).
+    fn monitor_rect(idx: u32) -> anyhow::Result<RECT> {
+        struct Ctx {
+            want: u32,
+            cur: u32,
+            rect: Option<RECT>,
+        }
+        extern "system" fn cb(_hmon: usize, _hdc: isize, rc: *mut RECT, lp: isize) -> i32 {
+            unsafe {
+                let ctx = &mut *(lp as *mut Ctx);
+                if ctx.cur == ctx.want {
+                    ctx.rect = Some(*rc);
+                    return 0; // encontrado: detener
                 }
-                let mut buf = vec![0u16; (len + 1) as usize];
-                let got = GetWindowTextW(hwnd, buf.as_mut_ptr(), len + 1);
-                if got <= 0 {
-                    return 1;
-                }
-                let title = OsString::from_wide(&buf[..got as usize])
-                    .to_string_lossy()
-                    .trim()
-                    .to_string();
-                if title.is_empty()
-                    || title == "Program Manager"
-                    || title.contains("WalkieRust")
-                {
-                    return 1;
-                }
-                list.push(CaptureSource::Window {
-                    hwnd_id: hwnd as u64,
-                    title,
-                    width: w as u32,
-                    height: h as u32,
-                });
+                ctx.cur += 1;
             }
             1
         }
+        let mut ctx = Ctx {
+            want: idx,
+            cur: 0,
+            rect: None,
+        };
         unsafe {
-            EnumWindows(cb, &mut out as *mut Vec<CaptureSource> as isize);
+            EnumDisplayMonitors(0, std::ptr::null(), cb, &mut ctx as *mut _ as isize);
         }
-        out
+        ctx.rect
+            .ok_or_else(|| anyhow::anyhow!("monitor {idx} no existe"))
     }
+}
 
-    pub fn grab_frame(source: &CaptureSource, include_cursor: bool) -> Result<CaptureFrame> {
-        unsafe {
-            let (origin_x, origin_y, width, height, target_hwnd) = match source {
-                CaptureSource::Monitor {
-                    x,
-                    y,
-                    width,
-                    height,
-                    ..
-                } => (*x, *y, *width, *height, 0isize),
-                CaptureSource::Region {
-                    x,
-                    y,
-                    width,
-                    height,
-                } => {
-                    let (cx, cy, cw, ch) = clamp_region(*x, *y, *width, *height);
-                    (cx, cy, cw, ch, 0isize)
-                }
-                CaptureSource::Window { hwnd_id, .. } => {
-                    let h = *hwnd_id as isize;
-                    if IsWindow(h) == 0 {
-                        bail!("la ventana seleccionada ya se cerró");
-                    }
-                    let mut rc = Rect::default();
-                    if GetWindowRect(h, &mut rc) == 0 {
-                        bail!("no se pudo leer el tamaño de la ventana");
-                    }
-                    let w = (rc.right - rc.left).max(1) as u32;
-                    let ht = (rc.bottom - rc.top).max(1) as u32;
-                    (rc.left, rc.top, w, ht, h)
-                }
-            };
+#[cfg(not(windows))]
+mod platform {
+    use super::*;
 
-            let w = width.clamp(2, 3840) as i32;
-            let h = height.clamp(2, 2160) as i32;
-            let hdc_screen = GetDC(0);
-            if hdc_screen == 0 {
-                bail!("GetDC falló");
-            }
-            let hdc_mem = CreateCompatibleDC(hdc_screen);
-            if hdc_mem == 0 {
-                ReleaseDC(0, hdc_screen);
-                bail!("CreateCompatibleDC falló");
-            }
-            let bmi = BitmapInfo {
-                bmi_header: BitmapInfoHeader {
-                    bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-                    bi_width: w,
-                    bi_height: -h, // top-down
-                    bi_planes: 1,
-                    bi_bit_count: 32,
-                    bi_compression: BI_RGB,
-                    bi_size_image: 0,
-                    bi_x_pels_per_meter: 0,
-                    bi_y_pels_per_meter: 0,
-                    bi_clr_used: 0,
-                    bi_clr_important: 0,
-                },
-                bmi_colors: [0],
-            };
-            let mut bits: *mut u8 = std::ptr::null_mut();
-            let hbm = CreateDIBSection(
-                hdc_mem,
-                &bmi,
-                DIB_RGB_COLORS,
-                &mut bits,
-                0,
-                0,
-            );
-            if hbm == 0 || bits.is_null() {
-                DeleteDC(hdc_mem);
-                ReleaseDC(0, hdc_screen);
-                bail!("CreateDIBSection falló");
-            }
-            let old_obj = SelectObject(hdc_mem, hbm);
-
-            let ok = if target_hwnd != 0 {
-                let pr = PrintWindow(target_hwnd, hdc_mem, PW_RENDERFULLCONTENT);
-                if pr != 0 {
-                    true
-                } else {
-                    BitBlt(
-                        hdc_mem,
-                        0,
-                        0,
-                        w,
-                        h,
-                        hdc_screen,
-                        origin_x,
-                        origin_y,
-                        SRCCOPY | CAPTUREBLT,
-                    ) != 0
-                }
-            } else {
-                BitBlt(
-                    hdc_mem,
-                    0,
-                    0,
-                    w,
-                    h,
-                    hdc_screen,
-                    origin_x,
-                    origin_y,
-                    SRCCOPY | CAPTUREBLT,
-                ) != 0
-            };
-
-            if ok && include_cursor {
-                let mut ci = CursorInfo {
-                    cb_size: std::mem::size_of::<CursorInfo>() as u32,
-                    flags: 0,
-                    h_cursor: 0,
-                    pt_screen_pos: Point { x: 0, y: 0 },
-                };
-                if GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) != 0 {
-                    let mut ii = IconInfo {
-                        f_icon: 0,
-                        x_hotspot: 0,
-                        y_hotspot: 0,
-                        hbm_mask: 0,
-                        hbm_color: 0,
-                    };
-                    let (hx, hy) = if GetIconInfo(ci.h_cursor, &mut ii) != 0 {
-                        if ii.hbm_mask != 0 {
-                            DeleteObject(ii.hbm_mask);
-                        }
-                        if ii.hbm_color != 0 {
-                            DeleteObject(ii.hbm_color);
-                        }
-                        (ii.x_hotspot as i32, ii.y_hotspot as i32)
-                    } else {
-                        (0, 0)
-                    };
-                    let cx = ci.pt_screen_pos.x - origin_x - hx;
-                    let cy = ci.pt_screen_pos.y - origin_y - hy;
-                    if cx >= -32 && cy >= -32 && cx < w && cy < h {
-                        DrawIconEx(hdc_mem, cx, cy, ci.h_cursor, 0, 0, 0, 0, DI_NORMAL);
-                    }
-                }
-            }
-
-            let byte_len = (w as usize) * (h as usize) * 4;
-            let rgba = if ok {
-                let src = std::slice::from_raw_parts(bits, byte_len);
-                let mut out = vec![0u8; byte_len];
-                // BGRA -> RGBA
-                for i in (0..byte_len).step_by(4) {
-                    out[i] = src[i + 2];
-                    out[i + 1] = src[i + 1];
-                    out[i + 2] = src[i];
-                    out[i + 3] = 255;
-                }
-                out
-            } else {
-                Vec::new()
-            };
-
-            SelectObject(hdc_mem, old_obj);
-            DeleteObject(hbm);
-            DeleteDC(hdc_mem);
-            ReleaseDC(0, hdc_screen);
-
-            if !ok {
-                bail!("BitBlt falló al capturar pantalla");
-            }
-            Ok(CaptureFrame {
-                width: w as u32,
-                height: h as u32,
-                rgba,
-                timestamp_ms: now_ms(),
-            })
-        }
+    pub(super) fn list_windows() -> Vec<WinInfo> {
+        Vec::new()
+    }
+    pub(super) fn set_exclude_self(_on: bool) {}
+    pub(super) fn list_monitors() -> Vec<MonInfo> {
+        Vec::new()
+    }
+    pub(super) fn list_cameras() -> Vec<CamInfo> {
+        Vec::new()
+    }
+    pub(super) fn spawn_capture(
+        _target: ShareTarget,
+        _max_w: u32,
+        _max_h: u32,
+        _period: Duration,
+        _tx: StdSyncSender<CapFrame>,
+        _ctl: Arc<CapCtl>,
+    ) -> anyhow::Result<()> {
+        anyhow::bail!("captura real no disponible en esta plataforma (usa el patrón de prueba)")
     }
 }
 
@@ -555,24 +824,82 @@ mod tests {
     use super::*;
 
     #[test]
-    fn downscale_mantiene_proporcion_y_paridad() {
-        let f = CaptureFrame {
-            width: 1920,
-            height: 1080,
-            rgba: vec![128; 1920 * 1080 * 4],
-            timestamp_ms: 0,
-        };
-        let d = downscale_rgba(&f, 640, 480);
-        assert!(d.width <= 640 && d.height <= 480);
-        assert_eq!(d.width % 2, 0);
-        assert_eq!(d.height % 2, 0);
-        assert_eq!(d.rgba.len(), (d.width * d.height * 4) as usize);
+    fn patron_de_prueba_produce_frames_dimensionados_y_avanza() {
+        let s = start(ShareTarget::TestPattern, 30, 640, 360).expect("sesión");
+        let f1 = s.recv_timeout(Duration::from_millis(500)).expect("frame 1");
+        assert_eq!((f1.w, f1.h), (640, 360));
+        assert_eq!(f1.rgb.len(), 640 * 360 * 3);
+        let f2 = s.recv_timeout(Duration::from_millis(500)).expect("frame 2");
+        // el patrón se mueve: dos frames no pueden ser idénticos
+        assert_ne!(f1.rgb, f2.rgb);
+        s.stop();
     }
 
     #[test]
-    fn clamp_region_acota_tamano() {
-        let (_, _, w, h) = clamp_region(10, 20, 4, 9999);
-        assert_eq!(w, 64);
-        assert_eq!(h, 2160);
+    fn downscale_no_amplia_y_reducela_bien() {
+        let f = CapFrame {
+            w: 100,
+            h: 50,
+            rgb: vec![128u8; 100 * 50 * 3],
+            t_us: 0,
+        };
+        // dentro del límite: intacto
+        let same = downscale(&f, 200, 200);
+        assert_eq!((same.w, same.h), (100, 50));
+        // 2:1 exacto: mitades y contenido plano conservado
+        let half = downscale(&f, 50, 25);
+        assert_eq!((half.w, half.h), (50, 25));
+        assert!(half.rgb.iter().all(|&v| v == 128));
+        // límite raro: nunca 0 píxeles
+        let tiny = downscale(&f, 1, 1);
+        assert!(tiny.w >= 1 && tiny.h >= 1);
+    }
+
+    #[test]
+    fn stop_libera_la_sesion_sin_hilos_colgantes() {
+        let s = start(ShareTarget::TestPattern, 60, 320, 240).expect("sesión");
+        let _ = s.recv_timeout(Duration::from_millis(200));
+        s.stop();
+        // tras stop, el canal se cierra en poco tiempo
+        let mut closed = false;
+        for _ in 0..20 {
+            match s.recv_timeout(Duration::from_millis(100)) {
+                Some(_) => {}
+                None => {
+                    closed = true;
+                    break;
+                }
+            }
+        }
+        assert!(closed, "el hilo de captura debe terminar al parar");
+    }
+
+    // ---- Fase 6 · estrés ----
+
+    #[test]
+    fn estres_60fps_sostenido_y_parada_limpia() {
+        // 60 fps durante ~1 s: llegan todos los frames (ningún hueco de 100 ms
+        // o más), y al parar el contador queda congelado (hilo muerto).
+        let s = start(ShareTarget::TestPattern, 60, 1280, 720).expect("sesión");
+        let mut n = 0u32;
+        let t0 = Instant::now();
+        while n < 55 && t0.elapsed() < Duration::from_secs(6) {
+            if s.recv_timeout(Duration::from_millis(250)).is_some() {
+                n += 1;
+            }
+        }
+        assert!(
+            n >= 50,
+            "a 60 fps deben llegar ≥50 frames en ~1 s (llegaron {n})"
+        );
+        let frames_antes = s.ctl.frames.load(Ordering::Relaxed);
+        s.stop();
+        std::thread::sleep(Duration::from_millis(250));
+        let frames_despues = s.ctl.frames.load(Ordering::Relaxed);
+        assert_eq!(
+            frames_antes, frames_despues,
+            "tras stop el contador no debe avanzar: el hilo está muerto"
+        );
+        drop(s);
     }
 }

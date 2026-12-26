@@ -69,9 +69,10 @@ mod win {
     }
 
     fn set_sz(hkey: isize, value_name: Option<&str>, data: &str) -> bool {
-        // El buffer debe vivir hasta la llamada a RegSetValueExW
-        let name = value_name.map(wide);
-        let name_ptr = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+        let name_ptr = match value_name {
+            Some(n) => wide(n).as_ptr(),
+            None => std::ptr::null(),
+        };
         let mut buf: Vec<u16> = data.encode_utf16().collect();
         buf.push(0);
         let bytes = buf.len() * 2;

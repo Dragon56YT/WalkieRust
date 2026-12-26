@@ -33,6 +33,9 @@ WalkieRust nace porque las apps de voz habituales consumen demasiada RAM y añad
 - **Modo juego** (siempre encima + overlay + compacto + avisos fuera) y **presets de audio** (Juego/Charla/Noche + los tuyos guardados).
 - **Overlay configurable:** esquina, opacidad, tamaño, monitor y auto-ocultar; **bandeja con icono dinámico** y contestar/rechazar desde el menú del icono.
 - **Guía de primera vez** (nombre → micro → tu código) y **buscador de ajustes** por palabras.
+- **Compartir pantalla** (monitor, ventana o patrón de prueba) con resolución/FPS/calidad a elegir y tu propia ventana excluida de la captura; **audio del escritorio** por WASAPI con volumen y silencio propios; **cámara** (canal completo; la enumeración de dispositivos llega en la siguiente beta).
+- **Oírte hablar (Sidetone):** tu voz vuelve a tus oídos en local, sin pasar por la red, con volumen propio.
+- **Modo Debug** (Ajustes → Avanzado → Diagnóstico): panel en vivo de CPU/RAM/red/audio/vídeo, resumen de calidad al colgar e informe `.txt` exportable. Apagado por defecto: coste cero.
 - Chat con imágenes y archivos P2P (BLAKE3, prioridad de red por debajo de la voz).
 - Supresión de ruido, cancelación de eco, ganancia por micro, umbral de voz o **PTT por mantener o por pulsación**, con atajos que **no roban teclas al juego** y liberación de seguridad si se pierde la tecla.
 - Overlay sobre el juego, bandeja del sistema (~1 MB), modo compacto, ventana y tamaño recordados, y copias de seguridad de tu cuenta.

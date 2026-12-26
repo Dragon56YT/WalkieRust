@@ -12,8 +12,6 @@ pub const PONG: u8 = 2;
 pub const CHAT: u8 = 3;
 pub const AUDIO_END: u8 = 4;
 pub const FILE: u8 = 5;
-pub const VIDEO: u8 = 6;
-pub const DESKTOP_AUDIO: u8 = 7;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 pub const AUDIO_FRAME_SAMPLES: usize = 480; // 10 ms a 48 kHz
@@ -22,6 +20,125 @@ pub const AUDIO_PACKET_MAX: usize = 5 + MAX_OPUS_BYTES; // [0, seq u32 LE, opus.
 pub const AUDIO_END_BYTES: usize = 5; // [4, last_seq u32 LE]
 pub const PING_BYTES: usize = 9; // [1, timestamp u64 LE]
 pub const PONG_BYTES: usize = 13; // [2, timestamp u64 LE, rx_audio_frames u32 LE]
+
+// Beta 0.11 · Video y audio de escritorio (Fases 3–5). Tramas de vídeo por
+// datagrama QUIC troceadas: la pérdida de un fragmento descarta el frame
+// entero (se prefiere tirar el frame tardío a acumular retardo, §1).
+pub const VIDEO_SCREEN: u8 = 6; // [6, lane 0, frame u16, frag u16, total u16, jpeg...]
+pub const VIDEO_CAMERA: u8 = 7; // [7, lane 1, mismo formato]
+pub const DESK_AUDIO: u8 = 8; // [8, seq u32 LE, opus...] (loopback de escritorio)
+pub const DESK_AUDIO_END: u8 = 9; // [9, last_seq u32 LE] fin de frase del escritorio
+/// Cabecera del fragmento de vídeo: kind + lane + frame + frag + total = 8 B.
+pub const VIDEO_FRAG_HDR: usize = 8;
+/// Carga útil por fragmento: holgada bajo el MTU de QUIC (~1200 B) y los
+/// repetidores de iroh. 1000 B → ~1,4 MB/s @ 15 fps y 72 fragmentos máx. por frame.
+pub const VIDEO_FRAG_PAYLOAD: usize = 1000;
+/// Tope de un frame JPEG comprimido (el que no quepa se tira y se cuenta).
+pub const VIDEO_FRAME_MAX: usize = 512 * 1024;
+/// Máximo de fragmentos por frame (512 KB / 1000 B, con margen).
+pub const VIDEO_FRAG_MAX: usize = 576;
+
+/// Identificador de carril de vídeo: 0 = pantalla compartida, 1 = cámara.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lane {
+    Screen = 0,
+    Camera = 1,
+}
+
+impl Lane {
+    pub fn kind(self) -> u8 {
+        match self {
+            Lane::Screen => VIDEO_SCREEN,
+            Lane::Camera => VIDEO_CAMERA,
+        }
+    }
+    pub fn from_kind(kind: u8) -> Option<Self> {
+        match kind {
+            VIDEO_SCREEN => Some(Lane::Screen),
+            VIDEO_CAMERA => Some(Lane::Camera),
+            _ => None,
+        }
+    }
+    pub fn name_es(self) -> &'static str {
+        match self {
+            Lane::Screen => "pantalla",
+            Lane::Camera => "cámara",
+        }
+    }
+}
+
+/// Empaqueta un datagrama de fragmento de vídeo:
+/// `[kind, lane, frame u16 LE, frag u16 LE, total u16 LE, payload...]`.
+/// Devuelve los bytes totales escritos en `pkt` (≥ 8 + payload.len()).
+pub fn write_video_frag(
+    pkt: &mut [u8],
+    lane: Lane,
+    frame: u16,
+    idx: u16,
+    total: u16,
+    payload: &[u8],
+) -> usize {
+    pkt[0] = lane.kind();
+    pkt[1] = lane as u8;
+    pkt[2..4].copy_from_slice(&frame.to_le_bytes());
+    pkt[4..6].copy_from_slice(&idx.to_le_bytes());
+    pkt[6..8].copy_from_slice(&total.to_le_bytes());
+    let n = payload.len().min(pkt.len().saturating_sub(VIDEO_FRAG_HDR));
+    pkt[8..8 + n].copy_from_slice(&payload[..n]);
+    VIDEO_FRAG_HDR + n
+}
+
+/// Decodifica un datagrama de fragmento de vídeo (8 bytes de cabecera + payload).
+pub fn decode_video_frag(p: &[u8]) -> Option<(u8, u16, u16, u16, &[u8])> {
+    // `from_kind` valida de paso que el byte de tipo sea un carril válido
+    let lane = Lane::from_kind(*p.first()?)?;
+    if p.len() <= VIDEO_FRAG_HDR || p.len() > VIDEO_FRAG_HDR + VIDEO_FRAG_PAYLOAD {
+        return None;
+    }
+    if p[1] != lane as u8 {
+        return None;
+    }
+    let frame = u16::from_le_bytes([p[2], p[3]]);
+    let idx = u16::from_le_bytes([p[4], p[5]]);
+    let total = u16::from_le_bytes([p[6], p[7]]);
+    if total == 0 || total > VIDEO_FRAG_MAX as u16 || idx >= total {
+        return None;
+    }
+    Some((lane as u8, frame, idx, total, &p[8..]))
+}
+
+/// Codifica audio de escritorio en el mismo formato que la voz pero con kind 8.
+pub fn encode_desk_into(out: &mut [u8; AUDIO_PACKET_MAX], seq: u32, opus: &[u8]) -> usize {
+    let n = opus.len().min(MAX_OPUS_BYTES);
+    out[0] = DESK_AUDIO;
+    out[1..5].copy_from_slice(&seq.to_le_bytes());
+    out[5..5 + n].copy_from_slice(&opus[..n]);
+    5 + n
+}
+
+pub fn decode_desk(p: &[u8]) -> Option<(u32, &[u8])> {
+    if p.len() > 5 && p.len() <= AUDIO_PACKET_MAX && p[0] == DESK_AUDIO {
+        let seq = u32::from_le_bytes([p[1], p[2], p[3], p[4]]);
+        Some((seq, &p[5..]))
+    } else {
+        None
+    }
+}
+
+pub fn encode_desk_end(last_seq: u32) -> [u8; AUDIO_END_BYTES] {
+    let mut b = [0u8; AUDIO_END_BYTES];
+    b[0] = DESK_AUDIO_END;
+    b[1..5].copy_from_slice(&last_seq.to_le_bytes());
+    b
+}
+
+pub fn decode_desk_end(p: &[u8]) -> Option<u32> {
+    if p.len() == AUDIO_END_BYTES && p[0] == DESK_AUDIO_END {
+        Some(u32::from_le_bytes([p[1], p[2], p[3], p[4]]))
+    } else {
+        None
+    }
+}
 
 /// Saludo inicial o aviso de control por stream uni fiable.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,13 +165,6 @@ pub enum Hello {
     FriendAck(String),       // F2 <nombre>: solicitud de amigo aceptada
     Probe,                   // P1: sonda «¿quién está?» (responder P2 y nada más)
     ProbeAck,                // P2: respuesta a la sonda
-    // Beta 0.11: señalización multimedia (pantalla, cámara y permisos)
-    ShareStart,              // M1: inicio de compartición de pantalla
-    ShareStop,               // M2: fin de compartición de pantalla
-    SharePause,              // M3: pausa de compartición
-    ShareResume,             // M4: reanudación de compartición
-    SharePerm(u8),           // M5 <0|1>: quién puede compartir en la sala
-    CamState(bool),          // M6 <0|1>: cámara activa/apagada
     Unknown,
 }
 
@@ -336,14 +446,6 @@ pub fn parse_hello(b: &[u8]) -> Hello {
             "K1" => Hello::Kick,
             "P1" => Hello::Probe,
             "P2" => Hello::ProbeAck,
-            "M1" => Hello::ShareStart,
-            "M2" => Hello::ShareStop,
-            "M3" => Hello::SharePause,
-            "M4" => Hello::ShareResume,
-            "M5 0" => Hello::SharePerm(0),
-            "M5 1" => Hello::SharePerm(1),
-            "M6 0" => Hello::CamState(false),
-            "M6 1" => Hello::CamState(true),
             _ => Hello::Unknown,
         }
     }

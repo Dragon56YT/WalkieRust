@@ -52,7 +52,6 @@ pub struct Jitter {
     pub plc_frames: u32,
     pub fec_frames: u32, // TEMP-TEST
     pub late_drops: u32, // TEMP-TEST
-    pub last_dec_us: u32,
 }
 
 impl Default for Jitter {
@@ -84,7 +83,6 @@ impl Jitter {
             plc_frames: 0,
             fec_frames: 0,
             late_drops: 0,
-            last_dec_us: 0,
         }
     }
 
@@ -178,7 +176,6 @@ impl Jitter {
             self.stalled = false;
             self.gap_frames = 0;
             // Decodifica directo desde el slot sin copiar 256 B al stack en cada trama.
-            let t_dec = std::time::Instant::now();
             if self
                 .decoder
                 .decode(&self.slots[slot_idx].data[..len], FRAME, &mut tmp)
@@ -186,7 +183,6 @@ impl Jitter {
             {
                 decoded_ok = true;
             }
-            self.last_dec_us = t_dec.elapsed().as_micros() as u32;
             self.slots[slot_idx].valid = false;
             self.buffered = self.buffered.saturating_sub(1);
             self.load_frame(&tmp);

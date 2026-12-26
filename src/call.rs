@@ -5,7 +5,7 @@ use crate::audio::Ctl;
 use crate::friends::{downloads_dir, Friend, NamedPreset, ProbeInfo, Store};
 use crate::jitter::Jitter;
 use crate::log;
-use crate::msg::{Action, UiEvent};
+use crate::msg::{self, Action, UiEvent};
 use crate::net::{self, Hello, Net, NetEvent, ReplyKind};
 use crate::protocol;
 use crate::sounds::Snd;
@@ -78,9 +78,12 @@ struct State {
     friend_reqs_in: HashMap<EndpointId, String>,
     cancels: crate::xfer::CancelMap,
     dirty: bool,
-    // Beta 0.11: multimedia y resumen de calidad
-    media: Arc<Mutex<crate::media_runtime::MediaRuntime>>,
-    call_started_at: Option<Instant>,
+    // Beta 0.11 · Fases 3–5: transmisiones activas PROPIAS. Al colgar o
+    // salir se sueltan aquí (Drop → stop → los hilos liberan captura y
+    // encoders YA: nada sigue emitiendo por detrás, §1.8).
+    share_screen: Option<crate::video::ShareCtl>,
+    share_camera: Option<crate::video::ShareCtl>,
+    share_desk: Option<crate::loopback::DeskCtl>,
 }
 
 fn fresh_secret() -> [u8; 16] {
@@ -225,11 +228,56 @@ fn notify(ctx: &Ctx, text: &str) {
     ui(ctx, UiEvent::Note(text.into(), false));
 }
 
+/// Beta 0.11 · Fases 3–5: refleja en la interfaz qué se está transmitiendo
+/// (pantalla/cámara/escritorio) y con qué fuente.
+fn push_share_state(ctx: &Ctx, st: &State) {
+    let src = crate::video::STATS
+        .src_screen
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    ui(
+        ctx,
+        UiEvent::ShareState {
+            screen: st.share_screen.is_some(),
+            camera: st.share_camera.is_some(),
+            desk: st.share_desk.is_some(),
+            src,
+        },
+    );
+}
+
+/// Resolución 0..4 → límite (ancho, alto) de captura (§1.3).
+fn res_max(res: u8) -> (u32, u32) {
+    match res.min(4) {
+        0 => (854, 480),
+        1 => (1280, 720),
+        2 => (1920, 1080),
+        3 => (2560, 1440),
+        _ => (3840, 2160),
+    }
+}
+
+/// Calidad 0..2 → calidad JPEG (60/72/85).
+fn quality_of(q: u8) -> u8 {
+    match q.min(2) {
+        0 => 60,
+        1 => 72,
+        _ => 85,
+    }
+}
+
 /// Cierre limpio de la aplicación: manda `Q1` (despedida) a todos los pares
 /// activos, pendientes y timbre entrante, y espera hasta 350 ms a que salga por QUIC.
 async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
-    let me_s = ctx.net.me.to_string();
-    st.media.lock().unwrap().stop_all(&me_s, &ctx.peers);
+    // Beta 0.11 · Fases 3–5: al cerrar la app con una transmisión activa se
+    // para TODO primero (pantalla, cámara, escritorio) — nada sigue emitiendo
+    // por detrás del cierre (prueba exigida por la especificación).
+    if st.share_screen.take().is_some() {
+        crate::capture::set_exclude_self(false);
+    }
+    st.share_camera.take();
+    st.share_desk.take();
     let mut conns: Vec<Connection> = ctx
         .peers
         .lock()
@@ -269,7 +317,6 @@ async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
     ctx.ctl.in_call.store(false, Ordering::Relaxed);
     ctx.ctl.ringing.store(false, Ordering::Relaxed);
     ctx.ctl.hold.store(false, Ordering::Relaxed);
-    ctx.ctl.desk_mix.clear();
     ctx.ctl.wake_ctl();
 
     if !conns.is_empty() {
@@ -449,6 +496,9 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
                 remote_rx_frames: 0,
                 remote_rx_at: Instant::now(),
                 solo: false,
+                video: Default::default(),
+                desk: Jitter::default(),
+                desk_rx: 0,
             },
         );
         return;
@@ -471,6 +521,9 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
             remote_rx_frames: 0,
             remote_rx_at: Instant::now(),
             solo: false,
+            video: Default::default(),
+            desk: Jitter::default(),
+            desk_rx: 0,
         },
     );
     drop(peers);
@@ -486,50 +539,6 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
 
 /// Todo a Idle: envía despedida (`Q1`), cierra conexiones, vacía estado y avisa a la interfaz.
 fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
-    // Beta 0.11: calcular resumen de calidad antes de vaciar participantes.
-    let dur_sec = st
-        .call_started_at
-        .take()
-        .map(|t| t.elapsed().as_secs())
-        .unwrap_or(0);
-    let (remote_names, avg_rtt, avg_loss) = {
-        let g = ctx.peers.lock().unwrap();
-        if g.is_empty() {
-            (String::new(), 0.0f32, 0.0f32)
-        } else {
-            let names: Vec<String> = g.values().map(|p| p.name.clone()).collect();
-            let rtt: f32 = g.values().map(|p| p.ping as f32).sum::<f32>() / g.len() as f32;
-            let loss: f32 = g
-                .values()
-                .map(|p| {
-                    let tot = p.rx_frames.saturating_add(p.jitter.cuts).max(1);
-                    (p.jitter.cuts as f32 / tot as f32) * 100.0
-                })
-                .sum::<f32>()
-                / g.len() as f32;
-            (names.join(", "), rtt, loss)
-        }
-    };
-    let had_call = st.phase == Phase::Active && !remote_names.is_empty();
-    let me_s = ctx.net.me.to_string();
-    st.media.lock().unwrap().stop_all(&me_s, &ctx.peers);
-    st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-    if had_call {
-        let und = ctx.ctl.ring_out_underruns.load(Ordering::Relaxed);
-        let ovr = ctx.ctl.ring_in_drops.load(Ordering::Relaxed);
-        let summary = crate::diag::finish_call_summary(
-            dur_sec,
-            remote_names,
-            avg_rtt,
-            avg_loss,
-            und,
-            ovr,
-        );
-        let auto_show = ctx.store.lock().unwrap().settings.auto_call_summary;
-        if auto_show {
-            ui(ctx, UiEvent::CallSummary(summary));
-        }
-    }
     // Volver a la última llamada con un clic (Beta 5): apuntar a quién se
     // llamó (presentes + invitados), sin guardar nada más.
     {
@@ -573,6 +582,23 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
     st.probe_pending.clear();
     ui(ctx, UiEvent::Probing(false));
     st.allowed.clear();
+    // Beta 0.11 · Fases 3–5: colgar detiene TODAS las transmisiones propias
+    // (pantalla, cámara y audio de escritorio) — línea roja de privacidad:
+    // nada sigue emitiendo una vez fuera de la llamada.
+    if st.share_screen.take().is_some() {
+        crate::capture::set_exclude_self(false);
+    }
+    st.share_camera.take();
+    st.share_desk.take();
+    ui(
+        ctx,
+        UiEvent::ShareState {
+            screen: false,
+            camera: false,
+            desk: false,
+            src: String::new(),
+        },
+    );
     reset_room_state(ctx, st, true);
     ctx.recon.lock().unwrap().clear();
     st.phase = Phase::Idle;
@@ -696,28 +722,6 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
     ctx.net.listen();
     net::ping_loop(ctx.peers.clone());
 
-    let media_rt = {
-        let mut m = crate::media_runtime::MediaRuntime::default();
-        let s = ctx.store.lock().unwrap();
-        m.share_res = crate::media_contract::VideoRes::from_u8(s.settings.share_res);
-        m.share_fps = s.settings.share_fps;
-        m.share_kbps = s.settings.share_bitrate_kbps.max(300);
-        m.share_auto = s.settings.share_auto_quality;
-        m.share_cursor = s.settings.share_cursor;
-        m.share_allow_bg = s.settings.share_allow_bg;
-        m.lock.perm = s.settings.share_perm;
-        m.selected_cam = s.settings.cam_device.clone();
-        m.cam_res = crate::media_contract::VideoRes::from_u8(s.settings.cam_res);
-        m.cam_fps = s.settings.cam_fps;
-        m.cam_privacy.self_preview = s.settings.cam_self_preview;
-        m.cam_privacy.allow_when_minimized = s.settings.cam_allow_bg;
-        m.desk_ctl
-            .share_enabled
-            .store(s.settings.desk_audio_enabled, Ordering::Relaxed);
-        m.desk_ctl.set_volume(s.settings.desk_audio_vol);
-        drop(s);
-        Arc::new(Mutex::new(m))
-    };
     let mut st = State {
         phase: Phase::Idle,
         ringing: None,
@@ -735,8 +739,9 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
         friend_reqs_in: HashMap::new(),
         cancels: Arc::new(Mutex::new(HashMap::new())),
         dirty: false,
-        media: media_rt,
-        call_started_at: None,
+        share_screen: None,
+        share_camera: None,
+        share_desk: None,
     };
     let mut ticker = tokio::time::interval(Duration::from_millis(500));
 
@@ -765,15 +770,9 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
             e = ctx.net_rx.recv() => {
                 let Some(e) = e else { break };
                 handle_event(&ctx, &mut st, e);
-                if st.phase == Phase::Active && st.call_started_at.is_none() {
-                    st.call_started_at = Some(Instant::now());
-                }
             }
             _ = ticker.tick() => {
                 handle_tick(&ctx, &mut st);
-                if st.phase == Phase::Active && st.call_started_at.is_none() {
-                    st.call_started_at = Some(Instant::now());
-                }
             }
         }
     }
@@ -1174,6 +1173,234 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
         }
         Action::QuickDiag => quick_diag(ctx),
         Action::SaveReport => save_report(ctx),
+        // ---- Beta 0.11 · Modo Debug (laboratorio técnico) ----
+        Action::SetDebugMode(on) => {
+            crate::diag::set_enabled(on);
+            notify(
+                ctx,
+                if on {
+                    "Modo Debug activo: panel en Ajustes → Avanzado → Diagnóstico."
+                } else {
+                    "Modo Debug apagado: 0 hilos, 0 buffers y 0 consultas extra."
+                },
+            );
+        }
+        Action::SetDebugSummary(on) => {
+            ctx.store.lock().unwrap().settings.dbg_auto_summary = on;
+            st.dirty = true;
+        }
+        Action::ExportDebugReport => match crate::diag::export_report() {
+            Ok(path) => notify(
+                ctx,
+                &format!("Informe debug guardado en Descargas: {}", path.display()),
+            ),
+            Err(e) => {
+                log::error(&format!("no pude guardar el informe debug: {e}"));
+                notify(ctx, &format!("No pude guardar el informe debug: {e}"));
+            }
+        },
+        Action::ResetDiagStats => {
+            crate::diag::reset_stats();
+            notify(ctx, "Estadísticas de la sesión reiniciadas.");
+        }
+        // ---- Beta 0.11 · Fase 2: Sidetone (monitorización local de micro) ----
+        Action::SetSide(on) => {
+            ctx.ctl.side.store(on, Ordering::Relaxed);
+            ctx.store.lock().unwrap().settings.side = on;
+            st.dirty = true;
+            crate::diag::event(&format!("sidetone={on}"));
+            if on {
+                notify(
+                    ctx,
+                    "Monitorización de micro activa (local, sin red). Con ALTAVOCES puede realimentar: baja el volumen o usa auriculares.",
+                );
+            }
+        }
+        Action::SetSideVol(v) => {
+            let v = v.clamp(0.0, 2.0);
+            set_f32(&ctx.ctl.side_vol, v);
+            ctx.store.lock().unwrap().settings.side_vol = v;
+            st.dirty = true;
+        }
+        Action::SetSideCallOnly(only) => {
+            ctx.ctl.side_call_only.store(only, Ordering::Relaxed);
+            ctx.store.lock().unwrap().settings.side_call_only = only;
+            st.dirty = true;
+        }
+        // ---- Beta 0.11 · Fases 3–5: pantalla, cámara y audio de escritorio ----
+        Action::ShareScreen(spec) => {
+            if st.phase != Phase::Active {
+                notify(ctx, "Entra en una llamada para compartir la pantalla.");
+                return;
+            }
+            // una sola pantalla por llamada: la anterior se para YA (§1.7)
+            st.share_screen.take();
+            let target = match spec.kind {
+                0 => crate::capture::ShareTarget::Monitor(spec.id as u32),
+                1 => crate::capture::ShareTarget::Window(spec.id),
+                2 => crate::capture::ShareTarget::Region {
+                    x: spec.x,
+                    y: spec.y,
+                    w: spec.w.max(64),
+                    h: spec.h.max(48),
+                },
+                _ => crate::capture::ShareTarget::TestPattern,
+            };
+            let (max_w, max_h) = res_max(spec.res);
+            match crate::video::share(
+                ctx.peers.clone(),
+                target,
+                crate::protocol::Lane::Screen,
+                spec.fps.clamp(1, 60),
+                max_w,
+                max_h,
+                quality_of(spec.quality),
+            ) {
+                Ok(ctl) => {
+                    st.share_screen = Some(ctl);
+                    // §1.1 «excluir WalkieRust de la captura»: al compartir
+                    // pantalla, nuestra propia ventana se excluye (si el ajuste
+                    // lo permite) para no enseñar los controles de la llamada.
+                    let exclude = ctx.store.lock().unwrap().settings.share_exclude;
+                    if exclude {
+                        crate::capture::set_exclude_self(true);
+                    }
+                    // recordar la última configuración usada (§1.3)
+                    {
+                        let mut s = ctx.store.lock().unwrap();
+                        s.settings.share_res = spec.res.min(4);
+                        s.settings.share_fps = spec.fps.clamp(1, 60);
+                        s.settings.share_quality = spec.quality.min(2);
+                        st.dirty = true;
+                    }
+                    push_share_state(ctx, st);
+                }
+                Err(e) => {
+                    let msg = format!("no pude empezar a compartir: {e:#}");
+                    log::error(&msg);
+                    notify(ctx, &msg);
+                    push_share_state(ctx, st);
+                }
+            }
+        }
+        Action::StopShare(lane) => {
+            if lane == 0 {
+                if st.share_screen.take().is_some() {
+                    crate::capture::set_exclude_self(false);
+                }
+            } else {
+                st.share_camera.take();
+            }
+            push_share_state(ctx, st);
+        }
+        Action::ShareCamera(spec) => {
+            if st.phase != Phase::Active {
+                notify(ctx, "Entra en una llamada para encender la cámara.");
+                return;
+            }
+            // El carril de cámara está completo (transporte y receptor listos);
+            // el backend de dispositivos Windows (Media Foundation) aterriza en
+            // beta2: sin enumeración no hay dispositivo que abrir.
+            let _ = spec;
+            notify(
+                ctx,
+                "Cámara: el backend de dispositivos (Media Foundation) llega en la siguiente beta; el canal de vídeo ya está completo.",
+            );
+            push_share_state(ctx, st);
+        }
+        Action::RefreshShareList => {
+            let mut srcs: Vec<msg::ShareSrc> = Vec::new();
+            for m in crate::capture::list_monitors() {
+                let title = if m.primary {
+                    format!("{} · principal", m.name)
+                } else {
+                    m.name.clone()
+                };
+                srcs.push(msg::ShareSrc {
+                    kind: 0,
+                    id: m.idx as u64,
+                    title,
+                    w: m.w,
+                    h: m.h,
+                });
+            }
+            for w in crate::capture::list_windows() {
+                srcs.push(msg::ShareSrc {
+                    kind: 1,
+                    id: w.id,
+                    title: w.title.clone(),
+                    w: w.w,
+                    h: w.h,
+                });
+            }
+            srcs.push(msg::ShareSrc {
+                kind: 2,
+                id: 0,
+                title: "Patrón de prueba (diagnóstico)".into(),
+                w: 640,
+                h: 360,
+            });
+            ui(ctx, UiEvent::ShareList(srcs));
+            let cams: Vec<msg::CamDev> = crate::capture::list_cameras()
+                .into_iter()
+                .map(|c| msg::CamDev {
+                    id: c.id.clone(),
+                    name: c.name.clone(),
+                    caps: c.caps.clone(),
+                })
+                .collect();
+            ui(ctx, UiEvent::CamList(cams));
+        }
+        Action::ToggleDesk => {
+            if st.phase != Phase::Active {
+                notify(
+                    ctx,
+                    "Entra en una llamada para compartir el audio del escritorio.",
+                );
+                return;
+            }
+            if st.share_desk.is_some() {
+                st.share_desk.take();
+                push_share_state(ctx, st);
+                return;
+            }
+            match crate::loopback::share_desk(ctx.peers.clone()) {
+                Ok(ctl) => {
+                    st.share_desk = Some(ctl);
+                    notify(
+                        ctx,
+                        "Audio del escritorio activo. Con ALTAVOCES los demás se oirían a sí mismos por tu escritorio: mejor con auriculares.",
+                    );
+                    push_share_state(ctx, st);
+                }
+                Err(e) => {
+                    let msg = format!("audio de escritorio: {e:#}");
+                    log::error(&msg.clone());
+                    notify(ctx, &msg);
+                }
+            }
+        }
+        Action::SetDeskVol(v) => {
+            let v = v.clamp(0.0, 2.0);
+            set_f32(&ctx.ctl.desk_vol, v);
+            ctx.store.lock().unwrap().settings.desk_vol = v;
+            st.dirty = true;
+        }
+        Action::SetDeskMuted(on) => {
+            ctx.ctl.desk_muted.store(on, Ordering::Relaxed);
+            ctx.store.lock().unwrap().settings.desk_muted = on;
+            st.dirty = true;
+        }
+        Action::SetShareExclude(on) => {
+            ctx.store.lock().unwrap().settings.share_exclude = on;
+            st.dirty = true;
+            crate::diag::event(&format!("captura: excluir-ventana-propia={on}"));
+        }
+        Action::TogglePeerCam(id) => {
+            if let Some(p) = ctx.peers.lock().unwrap().get_mut(&id) {
+                p.video.cam_hidden = !p.video.cam_hidden;
+            }
+        }
         Action::ExportBackup => export_backup(ctx),
         Action::ImportBackup => import_backup(ctx),
         // ---- Beta 2: salas con código y solicitudes de amigo ----
@@ -1872,325 +2099,6 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
         Action::RestartWizard => {
             ui(ctx, UiEvent::WizardOpen);
         }
-        // --- Beta 0.11: Debug Mode & Call Quality Summary ---
-        Action::SetDebugMode(on) => {
-            crate::diag::set_enabled(on, ctx.peers.clone(), ctx.recon.clone(), ctx.ctl.clone());
-            let snap = crate::diag::snapshot_ui(&ctx.peers, &ctx.recon, &ctx.ctl);
-            ui(ctx, UiEvent::DebugSnapshot(snap));
-            notify(
-                ctx,
-                if on {
-                    "Modo Debug activado."
-                } else {
-                    "Modo Debug desactivado (búferes liberados)."
-                },
-            );
-        }
-        Action::ResetDebugStats => {
-            crate::diag::reset_stats();
-            let snap = crate::diag::snapshot_ui(&ctx.peers, &ctx.recon, &ctx.ctl);
-            ui(ctx, UiEvent::DebugSnapshot(snap));
-            notify(ctx, "Estadísticas de diagnóstico restablecidas.");
-        }
-        Action::ExportDebugReport => {
-            match crate::diag::export_report(&ctx.peers, &ctx.recon, &ctx.ctl) {
-                Ok(path) => {
-                    let p = path.display().to_string();
-                    ui(ctx, UiEvent::DebugExported(p.clone()));
-                    notify(ctx, &format!("Informe Debug guardado: {p}"));
-                }
-                Err(e) => {
-                    notify(ctx, &format!("No se pudo exportar informe: {e}"));
-                }
-            }
-        }
-        Action::SetAutoCallSummary(on) => {
-            ctx.store.lock().unwrap().settings.auto_call_summary = on;
-            st.dirty = true;
-        }
-        Action::RequestDebugSnapshot => {
-            let snap = crate::diag::snapshot_ui(&ctx.peers, &ctx.recon, &ctx.ctl);
-            ui(ctx, UiEvent::DebugSnapshot(snap));
-        }
-        // --- Beta 0.11: Mic Sidetone ---
-        Action::SetSidetone(on) => {
-            ctx.ctl.sidetone.enabled.store(on, Ordering::Relaxed);
-            ctx.ctl.wake_ctl();
-            ctx.store.lock().unwrap().settings.sidetone_enabled = on;
-            st.dirty = true;
-        }
-        Action::SetSidetoneVol(v) => {
-            let c = v.clamp(0.0, 1.0);
-            ctx.ctl.sidetone.set_gain(c);
-            ctx.store.lock().unwrap().settings.sidetone_vol = c;
-            st.dirty = true;
-        }
-        Action::SetSidetoneOnlyInCall(on) => {
-            ctx.ctl.sidetone.only_in_call.store(on, Ordering::Relaxed);
-            ctx.ctl.wake_ctl();
-            ctx.store.lock().unwrap().settings.sidetone_only_in_call = on;
-            st.dirty = true;
-        }
-        Action::ToggleSidetoneTest => {
-            let was = ctx.ctl.sidetone.testing.load(Ordering::Relaxed);
-            ctx.ctl.sidetone.testing.store(!was, Ordering::Relaxed);
-            ctx.ctl.wake_ctl();
-            notify(
-                ctx,
-                if was {
-                    "Prueba de monitorización detenida."
-                } else {
-                    "Probando monitorización de micrófono (solo local)."
-                },
-            );
-        }
-        // --- Beta 0.11: Pantalla, Cámara y Audio del escritorio ---
-        Action::RefreshShareSources => {
-            let (monitors, windows) = st.media.lock().unwrap().refresh_sources();
-            ui(ctx, UiEvent::ShareSources { monitors, windows });
-        }
-        Action::SelectShareSource(kind, idx) => {
-            st.media.lock().unwrap().select_source(kind, idx);
-        }
-        Action::SetShareRegion(x, y, w, h) => {
-            let mut m = st.media.lock().unwrap();
-            m.custom_region = crate::capture::clamp_region(x, y, w, h);
-            m.select_source(2, 0);
-        }
-        Action::PreviewShareSource => {
-            let res = st.media.lock().unwrap().preview_source();
-            match res {
-                Ok(f) => ui(
-                    ctx,
-                    UiEvent::SharePreview {
-                        width: f.width,
-                        height: f.height,
-                        rgba: f.rgba,
-                    },
-                ),
-                Err(e) => notify(ctx, &format!("Vista previa: {e}")),
-            }
-        }
-        Action::StartScreenShare => {
-            let me_s = ctx.net.me.to_string();
-            let is_host = st.room_host == Some(ctx.net.me) || st.room_host.is_none();
-            let res = st
-                .media
-                .lock()
-                .unwrap()
-                .start_screen_share(&me_s, is_host, ctx.peers.clone(), ctx.ui.clone());
-            match res {
-                Ok(()) => notify(ctx, "Compartiendo pantalla en la llamada."),
-                Err(msg) => notify(ctx, msg),
-            }
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::PauseScreenShare => {
-            let me_s = ctx.net.me.to_string();
-            st.media.lock().unwrap().pause_screen_share(&ctx.peers);
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::ResumeScreenShare => {
-            let me_s = ctx.net.me.to_string();
-            st.media.lock().unwrap().resume_screen_share(&ctx.peers);
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::StopScreenShare => {
-            let me_s = ctx.net.me.to_string();
-            st.media.lock().unwrap().stop_screen_share(&me_s, &ctx.peers);
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-            notify(ctx, "Compartición de pantalla detenida.");
-        }
-        Action::SetShareRes(r) => {
-            let me_s = ctx.net.me.to_string();
-            let res = crate::media_contract::VideoRes::from_u8(r);
-            {
-                let mut m = st.media.lock().unwrap();
-                m.share_res = res;
-                m.share_kbps = res.recommended_kbps(m.share_fps);
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            ctx.store.lock().unwrap().settings.share_res = r;
-            st.dirty = true;
-        }
-        Action::SetShareFps(fps) => {
-            let me_s = ctx.net.me.to_string();
-            let f = crate::video_codec::normalize_fps(fps);
-            {
-                let mut m = st.media.lock().unwrap();
-                m.share_fps = f;
-                m.share_kbps = m.share_res.recommended_kbps(f);
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            ctx.store.lock().unwrap().settings.share_fps = f;
-            st.dirty = true;
-        }
-        Action::SetShareBitrate(kbps) => {
-            let me_s = ctx.net.me.to_string();
-            let k = kbps.clamp(300, 16_000);
-            {
-                let mut m = st.media.lock().unwrap();
-                m.share_kbps = k;
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            ctx.store.lock().unwrap().settings.share_bitrate_kbps = k;
-            st.dirty = true;
-        }
-        Action::SetShareAutoQuality(on) => {
-            st.media.lock().unwrap().share_auto = on;
-            ctx.store.lock().unwrap().settings.share_auto_quality = on;
-            st.dirty = true;
-        }
-        Action::SetShareCursor(on) => {
-            st.media.lock().unwrap().share_cursor = on;
-            ctx.store.lock().unwrap().settings.share_cursor = on;
-            st.dirty = true;
-        }
-        Action::SetShareAllowBg(on) => {
-            st.media.lock().unwrap().share_allow_bg = on;
-            ctx.store.lock().unwrap().settings.share_allow_bg = on;
-            st.dirty = true;
-        }
-        Action::SetSharePerm(perm) => {
-            let p = if perm == 1 { 1 } else { 0 };
-            let me_s = ctx.net.me.to_string();
-            {
-                let mut m = st.media.lock().unwrap();
-                m.lock.perm = p;
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            let conns: Vec<Connection> = ctx.peers.lock().unwrap().values().map(|x| x.conn.clone()).collect();
-            net::Net::send_media_ctrl(&conns, if p == 1 { "M5 1" } else { "M5 0" });
-            ctx.store.lock().unwrap().settings.share_perm = p;
-            st.dirty = true;
-        }
-        Action::SetDesktopAudio(on) => {
-            let me_s = ctx.net.me.to_string();
-            {
-                let mut m = st.media.lock().unwrap();
-                m.desk_ctl.share_enabled.store(on, Ordering::Relaxed);
-                if on && m.share_state == crate::media_contract::StreamState::Live {
-                    m.start_desktop_audio(ctx.peers.clone());
-                } else if !on {
-                    m.stop_desktop_audio();
-                }
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            ctx.store.lock().unwrap().settings.desk_audio_enabled = on;
-            st.dirty = true;
-        }
-        Action::SetDesktopAudioVol(v) => {
-            let c = v.clamp(0.0, 2.0);
-            st.media.lock().unwrap().desk_ctl.set_volume(c);
-            ctx.store.lock().unwrap().settings.desk_audio_vol = c;
-            st.dirty = true;
-        }
-        Action::ToggleDesktopAudioLocalMute => {
-            let me_s = ctx.net.me.to_string();
-            let mut m = st.media.lock().unwrap();
-            let prev = m.desk_ctl.muted_local.load(Ordering::Relaxed);
-            m.desk_ctl.muted_local.store(!prev, Ordering::Relaxed);
-            m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::RefreshCameras => {
-            let (cams, fmts) = st.media.lock().unwrap().refresh_cameras();
-            ui(ctx, UiEvent::CameraList(cams, fmts));
-        }
-        Action::SelectCamera(name) => {
-            let fmts = {
-                let mut m = st.media.lock().unwrap();
-                m.selected_cam = if name.is_empty() { None } else { Some(name.clone()) };
-                m.cameras
-                    .iter()
-                    .find(|c| c.name == name)
-                    .map(|c| c.formats.iter().map(|f| f.label()).collect())
-                    .unwrap_or_default()
-            };
-            ctx.store.lock().unwrap().settings.cam_device =
-                if name.is_empty() { None } else { Some(name) };
-            st.dirty = true;
-            let cams: Vec<String> = st
-                .media
-                .lock()
-                .unwrap()
-                .cameras
-                .iter()
-                .map(|c| c.name.clone())
-                .collect();
-            ui(ctx, UiEvent::CameraList(cams, fmts));
-        }
-        Action::PreviewCamera => {
-            let res = st.media.lock().unwrap().preview_camera();
-            match res {
-                Ok(f) => ui(
-                    ctx,
-                    UiEvent::CameraPreview {
-                        width: f.width,
-                        height: f.height,
-                        rgba: f.rgba,
-                    },
-                ),
-                Err(e) => notify(ctx, &format!("Cámara: {e}")),
-            }
-        }
-        Action::StartCamera => {
-            let me_s = ctx.net.me.to_string();
-            let res = st
-                .media
-                .lock()
-                .unwrap()
-                .start_camera(&me_s, ctx.peers.clone(), ctx.ui.clone());
-            match res {
-                Ok(()) => notify(ctx, "Cámara activada."),
-                Err(msg) => notify(ctx, msg),
-            }
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::StopCamera => {
-            let me_s = ctx.net.me.to_string();
-            st.media.lock().unwrap().stop_camera(&me_s, &ctx.peers);
-            st.media.lock().unwrap().emit_status(&ctx.ui, &ctx.peers, &me_s);
-            notify(ctx, "Cámara detenida.");
-        }
-        Action::SetCamRes(r) => {
-            st.media.lock().unwrap().cam_res = crate::media_contract::VideoRes::from_u8(r);
-            ctx.store.lock().unwrap().settings.cam_res = r;
-            st.dirty = true;
-        }
-        Action::SetCamFps(fps) => {
-            let f = crate::video_codec::normalize_fps(fps);
-            st.media.lock().unwrap().cam_fps = f;
-            ctx.store.lock().unwrap().settings.cam_fps = f;
-            st.dirty = true;
-        }
-        Action::SetCamSelfPreview(on) => {
-            st.media.lock().unwrap().cam_privacy.self_preview = on;
-            ctx.store.lock().unwrap().settings.cam_self_preview = on;
-            st.dirty = true;
-        }
-        Action::SetCamAllowBg(on) => {
-            st.media.lock().unwrap().cam_privacy.allow_when_minimized = on;
-            ctx.store.lock().unwrap().settings.cam_allow_bg = on;
-            st.dirty = true;
-        }
-        Action::SetVideoLayout(l) => {
-            let me_s = ctx.net.me.to_string();
-            let mut m = st.media.lock().unwrap();
-            m.layout = crate::media_contract::VideoLayout::from_u8(l);
-            m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-        }
-        Action::ToggleVideoFit => {
-            let mut m = st.media.lock().unwrap();
-            m.fit_mode = !m.fit_mode;
-        }
-        Action::ToggleVideoFullscreen => {
-            let mut m = st.media.lock().unwrap();
-            m.fullscreen = !m.fullscreen;
-        }
-        Action::ToggleHideRemoteCam => {
-            let mut m = st.media.lock().unwrap();
-            m.hide_remote_cam = !m.hide_remote_cam;
-        }
     }
 }
 
@@ -2506,46 +2414,6 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 }
                 close_conn(&conn);
             }
-            Hello::ShareStart => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                let _ = m.lock.try_acquire_screen(&id.to_string());
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            Hello::ShareStop => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                m.lock.release_screen(&id.to_string());
-                m.screen_decoders.remove(&id);
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            Hello::SharePause => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                m.lock.screen_paused = true;
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            Hello::ShareResume => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                m.lock.screen_paused = false;
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            Hello::SharePerm(p) => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                m.lock.perm = p;
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
-            Hello::CamState(on) => {
-                let me_s = ctx.net.me.to_string();
-                let mut m = st.media.lock().unwrap();
-                m.lock.set_camera(&id.to_string(), on);
-                if !on {
-                    m.cam_decoders.remove(&id);
-                }
-                m.emit_status(&ctx.ui, &ctx.peers, &me_s);
-            }
             _ => close_conn(&conn), // versión vieja y otros: se cierra
         },
         NetEvent::Reply(id, kind) => {
@@ -2669,56 +2537,9 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 st.cancels.clone(),
             );
         }
-        NetEvent::VideoStream(id, mut stream) => {
-            let allowed = ctx.peers.lock().unwrap().contains_key(&id) || st.allowed.contains(&id);
-            if !allowed {
-                return;
-            }
-            let media = st.media.clone();
-            let ui_tx = ctx.ui.clone();
-            let from_name = name_for(ctx, &id);
-            tokio::spawn(async move {
-                if let Ok(rest) = stream
-                    .read_to_end(crate::media_contract::MAX_VIDEO_PACKET_BYTES + 64)
-                    .await
-                {
-                    let mut raw = Vec::with_capacity(1 + rest.len());
-                    raw.push(crate::media_contract::VIDEO_STREAM_TAG);
-                    raw.extend_from_slice(&rest);
-                    media
-                        .lock()
-                        .unwrap()
-                        .handle_incoming_video(id, from_name, &raw, &ui_tx);
-                }
-            });
-        }
-        NetEvent::DesktopAudioStream(id, mut stream) => {
-            let allowed = ctx.peers.lock().unwrap().contains_key(&id) || st.allowed.contains(&id);
-            if !allowed {
-                return;
-            }
-            let media = st.media.clone();
-            let desk_mix = ctx.ctl.desk_mix.clone();
-            tokio::spawn(async move {
-                if let Ok(rest) = stream
-                    .read_to_end(crate::media_contract::MAX_DESKTOP_AUDIO_BYTES + 32)
-                    .await
-                {
-                    let mut raw = Vec::with_capacity(1 + rest.len());
-                    raw.push(crate::media_contract::DESKTOP_AUDIO_STREAM_TAG);
-                    raw.extend_from_slice(&rest);
-                    media
-                        .lock()
-                        .unwrap()
-                        .handle_incoming_desktop_audio(id, &raw, &desk_mix);
-                }
-            });
-        }
         NetEvent::Closed(id, tag) => {
-            st.media.lock().unwrap().remove_peer(&id);
             let short: String = id.to_string().chars().take(8).collect();
-            crate::diag::event(&format!("net_closed peer={short} tag={tag}"));
-            crate::diag::record_reconnect();
+            crate::diag::event(&format!("net_closed peer={short} tag={tag}")); // TEMP-TEST
                                                                                // sonda «¿quién está?» cerrada sin P2 → no está conectado
             if st.probe_pending.remove(&id).is_some() {
                 probe_done(ctx, st, &id, false, 0);
@@ -3235,9 +3056,6 @@ fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
             set_f32(&ctx.ctl.master_vol, def.master_vol);
             set_f32(&ctx.ctl.sounds, def.sounds);
             ctx.ctl.auto_level.store(def.auto_level, Ordering::Relaxed);
-            ctx.ctl.sidetone.enabled.store(def.sidetone_enabled, Ordering::Relaxed);
-            ctx.ctl.sidetone.set_gain(def.sidetone_vol);
-            ctx.ctl.sidetone.only_in_call.store(def.sidetone_only_in_call, Ordering::Relaxed);
             ctx.ctl
                 .ptt_tail_ms
                 .store(def.ptt_tail_ms, Ordering::Relaxed);

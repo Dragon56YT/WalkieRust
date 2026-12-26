@@ -5,17 +5,15 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod audio;
-mod audio_sidetone;
 mod call;
-mod debug_metrics;
+mod capture; // Beta 0.11 · Fase 3: captura de pantalla/ventana/región y cámara
 mod deeplink; // Beta 5 QoL: enlace walkie:// y instancia única
-mod diag; // TEMP-TEST: eliminar tras terminar las pruebas entre sobremesa y portátil
+mod diag; // Beta 0.11 · Modo Debug (laboratorio técnico): diagnóstico integrado
 mod friends;
 mod hotkeys;
 mod jitter;
 mod log;
-mod media_contract;
-mod media_runtime;
+mod loopback; // Beta 0.11 · Fase 5: audio del escritorio (WASAPI loopback)
 mod msg;
 mod net;
 mod overlay;
@@ -25,7 +23,7 @@ mod spsc;
 mod state;
 mod tray;
 mod ui;
-mod video_codec;
+mod video; // Beta 0.11 · Fase 4: transporte de vídeo (pantalla/cámara)
 mod xfer;
 
 slint::include_modules!();
@@ -38,7 +36,6 @@ use std::sync::{Arc, Mutex};
 
 fn main() {
     log::init();
-    diag::init_session(); // TEMP-TEST
 
     // Beta 5 QoL: enlace rápido walkie:// (abrir invitaciones con 1 clic) e
     // instancia única (evitar abrir la app dos veces por accidente).
@@ -128,30 +125,36 @@ fn main() {
             .ctl
             .auto_level
             .store(s.settings.auto_level, Ordering::Relaxed);
-        engine
-            .ctl
-            .sidetone
-            .enabled
-            .store(s.settings.sidetone_enabled, Ordering::Relaxed);
-        engine
-            .ctl
-            .sidetone
-            .set_gain(s.settings.sidetone_vol.clamp(0.0, 1.0));
-        engine
-            .ctl
-            .sidetone
-            .only_in_call
-            .store(s.settings.sidetone_only_in_call, Ordering::Relaxed);
         set_f32(
             &engine.ctl.threshold,
             s.settings.threshold * s.settings.threshold * 0.25,
         );
         set_f32(&engine.ctl.sounds, s.settings.sounds);
+        // Beta 0.11 · Fase 2: Sidetone recordado (on/off, volumen, solo en
+        // llamada) — coste 0 apagado (§2 de la especificación).
+        engine.ctl.side.store(s.settings.side, Ordering::Relaxed);
+        engine
+            .ctl
+            .side_call_only
+            .store(s.settings.side_call_only, Ordering::Relaxed);
+        set_f32(&engine.ctl.side_vol, s.settings.side_vol.clamp(0.0, 2.0));
+        // Beta 0.11 · Fase 5: volumen del audio de escritorio del receptor.
+        set_f32(&engine.ctl.desk_vol, s.settings.desk_vol.clamp(0.0, 2.0));
         let (i, o) = (s.settings.input.clone(), s.settings.output.clone());
         drop(s);
         engine.set_devices(i, o);
     }
     engine.start();
+
+    // Beta 0.11 · Modo Debug: registro de manejadores + activación por
+    // entorno (WALKIERUST_DEBUG=1). El ajuste en Ajustes → Avanzado →
+    // Diagnóstico enciende/apaga en caliente; apagado = coste 0.
+    diag::register(peers.clone(), recon.clone(), engine.ctl.clone());
+    diag::init_from_env();
+
+    // Beta 0.11 · Fase 4: hilo de decodificación de vídeo (duerme si no hay
+    // trabajo; 0 CPU en reposo). Registra los peers para guardar los frames.
+    video::register(peers.clone());
 
     // Beta 5 QoL: si nos abrieron con un enlace walkie://, entrar a la sala
     // directamente (la acción se procesa en cuanto la lógica está lista).
@@ -240,9 +243,6 @@ fn main() {
             .spawn(move || net::voice_thread(peers, ctl, voice_rx))
             .unwrap();
     }
-
-    // TEMP-TEST: muestreador de métricas cada 1 s mientras haya llamada o prueba de micro
-    diag::spawn_sampler(peers.clone(), recon.clone(), engine.ctl.clone());
 
     overlay::start();
 

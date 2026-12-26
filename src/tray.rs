@@ -42,7 +42,7 @@ pub fn icon_kind(in_call: bool, muted: bool, ringing: bool) -> u8 {
 /// Estado que el hilo de refresco empuja a la bandeja (no-op fuera de Windows).
 /// `kind` = [`icon_kind`]. `balloon` muestra un aviso de Windows (título, texto)
 /// — se usa para "te llaman" cuando la ventana está minimizada u oculta.
-pub fn set_state(kind: u8, mut balloon: Option<(String, String)>) {
+pub fn set_state(kind: u8, balloon: Option<(String, String)>) {
     #[cfg(windows)]
     {
         use std::sync::OnceLock;

@@ -259,7 +259,6 @@ mod win {
     const SPI_GETWORKAREA: u32 = 0x0030;
 
     #[repr(C)]
-    #[derive(Clone, Copy)]
     struct Rect {
         left: i32,
         top: i32,
@@ -663,7 +662,7 @@ mod win {
             lpsz_class_name: cls.as_ptr(),
         };
         unsafe { RegisterClassW(&wc) };
-        let (w0, h0, _) = overlay_size(1, 1);
+        let (w0, h0) = overlay_size(1, 1);
         let mon0 = monitor_work_area(0);
         let (x0, y0) = overlay_position(mon0, 0, w0, h0);
         let hwnd = unsafe {

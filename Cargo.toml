@@ -1,6 +1,6 @@
 [package]
 name = "walkierust"
-version = "0.10.0-beta7"
+version = "0.11.0-beta2"
 edition = "2021"
 authors = ["Dragon56YT"]
 license-file = "LICENSE"
@@ -26,6 +26,8 @@ sonora = "0.3.0"
 # Ya en Cargo.lock (0 descargas extra): integridad BLAKE3 + SAS visual y PNG para portapapeles.
 blake3 = "1.8.9"
 png = "0.18.1"
+# Beta 0.11 · Video: JPEG intra (MJPEG-style) para vídeo — ya está en el grafo (arboard/slint), 0 descargas.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [build-dependencies]
 slint-build = "1"

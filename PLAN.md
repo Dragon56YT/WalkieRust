@@ -1,16 +1,17 @@
-# WalkieRust (v0.10.0-beta7): guía técnica para cualquier IA
+# WalkieRust (v0.11.0-beta2): guía técnica para cualquier IA
 
 > Este archivo está escrito para las IAs que desarrollan el proyecto.
 > El seguimiento legible para Alejandro está en `PROGRESO.md` (mantener ambos sincronizados).
 
-> **FASE ACTUAL (Beta 0.10 · `v0.10.0-beta7`): CONGELACIÓN DE FUNCIONES — Bug Hunt & Engineering Quality.** Alejandro cerró la fase de añadir cosas:
-> solo se revisa, corrige, estabiliza y pule lo YA implementado. No entra nada de las listas
-> futuras sin orden expresa suya. El informe de la pasada de calidad está en `AUDITORIA.md`
-> y el de la caza de bugs en `BUG_HUNT.md`. El futuro quedó fijado en el **ROADMAP OFICIAL
-> de Alejandro (26/12/2026)**, primera sección de la hoja de ruta de abajo: Beta 0.11 pantalla/vídeo
-> y diagnóstico, 0.12 rendimiento extremo, 0.13 open source, 0.14 auto-actualización,
-> 0.14.x estabilización final → **1.0** → post 1.0. Sin funcionalidades nuevas ni cambio de
-> versión mientras dure la Beta 0.10.
+> **FASE ACTUAL (Beta 0.11 · `v0.11.0-beta2`): Multimedia & Diagnostics — LAS 7 FASES HECHAS, lista para probar en Windows real.** Alejandro
+> descongeló la Beta 0.10 (26/12/2026, «arrancamos 0.11») y entregó la especificación completa de la
+> Beta 0.11 (transcrita íntegra en «BETA 0.11 — ESPECIFICACIÓN COMPLETA», abajo). El desarrollo fue
+> POR FASES, en el orden que Alejandro fijó (nada simultáneo): **Fase 1 · Debug Mode Foundation HECHA** (reutilizar `diag.rs`, conectar métricas, panel de diagnóstico, coste 0 apagado) → 2 Mic
+> Sidetone → 3 Captura de pantalla y cámara → 4 transporte de vídeo → 5 audio del escritorio →
+> 6 integración y estrés → 7 pulido final. La Beta 0.10 quedó CERRADA (auditoría + caza de bugs en
+> `AUDITORIA.md` / `BUG_HUNT.md`). Las reglas de ingeniería siguen vigentes: modificación controlada
+> (nada de reescrituras totales), sin dependencias nuevas sin justificar, sin reset/checkout/commit/push
+> sin orden expresa, y los dos átomos (RAM baja + latencia baja) por delante de todo.
 
 ## PRIORIDAD ABSOLUTA (GRABADA A FUEGO — los dos átomos de WalkieRust)
 Esta app nace porque **Discord consume una barbaridad de RAM y tiene demasiada latencia**. Toda decisión técnica se juzga primero por estos dos átomos:
@@ -105,27 +106,29 @@ El orden dentro de cada etapa es el orden de trabajo.
 Marcas: `[NUEVO]` idea añadida; `[MEJORA]` idea existente rediseñada/afinada; `[MOVIDO]` cambiada de etapa respecto al plan previo.
 
 ## ROADMAP OFICIAL (Alejandro, 26/12/2026 — planificación propuesta, sujeta a cambios)
-> Sustituye a la planificación hacia delante de este documento (las fases Dev/Alfa/Beta 1-7 de abajo ya están hechas y quedan como historial). La versión vive SOLO en `Cargo.toml` (ahora `v0.10.0-beta7`): durante Beta 0.10 no se sube la versión ni se añaden funciones.
+> Sustituye a la planificación hacia delante de este documento (las fases Dev/Alfa/Beta 1-7 de abajo ya están hechas y quedan como historial). La versión vive SOLO en `Cargo.toml` (ahora `v0.11.0-beta2`).
 
-**ACTUAL · Beta 0.10 — `v0.10.0-beta7` · Bug Hunt & Engineering Quality** *(compilada y auditada; falta probarla en vivo)*
+**CERRADA · Beta 0.10 — `v0.10.0-beta7` · Bug Hunt & Engineering Quality** *(compilada y auditada; falta probarla en vivo)*
 - Auditoría estática *(hecha — `AUDITORIA.md`)*.
 - Auditoría dinámica *(hecha — `BUG_HUNT.md`)*.
 - Seguridad y vulnerabilidades *(cubiertas en `AUDITORIA.md`)*.
 - Pruebas de estrés *(hechas — SPSC 200k muestras, jitter 12k tramas con pérdida/reorden/duplicados, fuzzing-lite con 40k entradas malformadas)*.
 - Corrección de defectos *(hecha — todas las correcciones de la auditoría y la caza de bugs, con tests de regresión)*.
 - Validación integral *(hecha en sandbox: 51/51 tests no-red, clippy 0 avisos, fmt limpio, Release de 24 MB; PENDIENTE: Windows real y prueba con dos PCs)*.
-Sin funcionalidades nuevas y sin cambio de versión.
+Sin funcionalidades nuevas y sin cambio de versión. CERRADA por Alejandro (26/12/2026) para arrancar la 0.11.
 
-**SIGUIENTE · Beta 0.11 — Screen Sharing, Audio & Diagnostics** *(v0.11.0 · Multimedia & Diagnostics — especificación íntegra de Alejandro en «BETA 0.11 — ESPECIFICACIÓN COMPLETA», sección siguiente)*
+**ACTUAL · Beta 0.11 — Screen Sharing, Audio & Diagnostics** *(v0.11.0-beta2 · 7/7 FASES HECHAS — especificación íntegra de Alejandro en «BETA 0.11 — ESPECIFICACIÓN COMPLETA», sección siguiente)*
+- **Fase 1 · Debug Mode Foundation — HECHA** (`v0.11.0-beta1`: `diag.rs` promovido a sistema integrado — activación en Ajustes → Avanzado → Diagnóstico, panel en vivo con gráficas, Call Quality Summary e informe exportable; coste 0 apagado).
+- **Fase 2 · Mic Sidetone — HECHA** (copia local en el hilo de mezcla, sin red, volumen 0–200 % propio, solo en llamadas, referencia AEC, ajustes + panel AUDIO de llamada, persistido).
+- **Fase 3 · Captura de pantalla y cámara — HECHA** (`src/capture.rs` GDI FFI: monitor/ventana/región/patrón, exclusión de la propia ventana con `SetWindowDisplayAffinity`, escalado de caja; diálogos CABINA completos; enumeración de cámara MF PENDIENTE de la siguiente beta con el carril ya completo).
+- **Fase 4 · Transporte de vídeo — HECHA** (`src/video.rs`: JPEG→fragmentos→reensamblador que tira lo incompleto, cola de decodificación acotada, hilo aparte, mosaico receptor con ocultar cámara por persona, voz siempre prioritaria; `protocol.rs` con carril tipado `Lane`).
+- **Fase 5 · Audio del escritorio — HECHA** (`src/loopback.rs` WASAPI loopback FFI: jitter aparte, volumen/silencio propios, aviso anti-retroalimentación).
+- **Fase 6 · Integración y estrés — HECHA** (tres cadenas simultáneas ×300, fuzz 2000 datagramas + supervivencia, 60 fps sostenidos con parada limpia, panel de diagnóstico con datos reales de vídeo/sidetone).
+- **Fase 7 · Pulido final — HECHA** (integración CABINA, 3 rondas de auditoría visual Xvfb+VLM, documentación, `v0.11.0-beta2`, Release 24,9 MB; clippy 0, 74 tests no-red).
+- **PENDIENTE de Windows real:** GDI/exclusión, cámara MF, WASAPI loopback y la prueba en vivo con dos PCs (el sandbox es Linux sin UDP real: los E2E de iroh fallan solo aquí, en CI pasan).
 - Compartir pantalla y vídeo: selección de ventana, monitor y región (candidatos ya anotados: `windows-capture` + `iroh-live` MoQ; 0 coste apagado).
 - **Cámara y webcam (incorporación nueva):** cámaras de Windows, incluido el móvil como webcam; cámara y pantalla simultáneas.
-- Compartir audio del escritorio.
-- Controles de privacidad.
-- Mic Sidetone.
-- Modo Debug configurable (promover el `src/diag.rs` temporal a ajuste real).
-- Panel de métricas en directo.
-- Call Quality Summary.
-- Exportación de diagnósticos.
+- Compartir audio del escritorio · Controles de privacidad · Call Quality Summary · Exportación de diagnósticos.
 
 **Beta 0.12 — Extreme Performance**
 - Reducción extrema de latencia · optimización de RAM · reducción de CPU.
@@ -160,7 +163,7 @@ Sin funcionalidades nuevas y sin cambio de versión.
 ---
 
 ## BETA 0.11 — ESPECIFICACIÓN COMPLETA (Alejandro, 26/12/2026) · v0.11.0 · Multimedia & Diagnostics
-> Especificación recibida de Alejandro el 26/12/2026, transcrita íntegra y organizada por secciones sin perder ningún requisito. El desarrollo se organiza en 7 fases (§4, nada simultáneo) y **nada de esto se implementa mientras dure la Beta 0.10** (congelación vigente).
+> Especificación recibida de Alejandro el 26/12/2026, transcrita íntegra y organizada por secciones sin perder ningún requisito. El desarrollo se organiza en 7 fases (§4, nada simultáneo). **La congelación de la Beta 0.10 ya está levantada por Alejandro («arrancamos 0.11», 26/12/2026): la 0.11 está en desarrollo, empezando por la Fase 1 (Debug Mode Foundation).**
 
 **Próxima gran actualización: Multimedia & Diagnostics** — ampliación de las capacidades de comunicación, monitorización y diagnóstico de WalkieRust. Bloques: **Screen Sharing** (pantalla, ventanas, regiones y cámara) · **Camera & Video** (webcam y cámaras integradas o conectadas) · **Mic Sidetone** (monitorización local de micrófono) · **Debug Mode** (diagnóstico técnico y rendimiento).
 

@@ -1,6 +1,7 @@
 //! Tipos compartidos entre hilos: quién está en la llamada y utilidades atómicas.
 
 use crate::jitter::Jitter;
+use crate::video::PeerVideo;
 use iroh::{endpoint::Connection, EndpointId};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -29,6 +30,13 @@ pub struct Peer {
     pub remote_rx_at: Instant,
     /// escucha SOLO a esta persona (Beta 6 QoL): el resto se agachan al 15 %
     pub solo: bool,
+    /// Beta 0.11 · Fases 3–5: vídeo (pantalla/cámara) de este participante.
+    pub video: PeerVideo,
+    /// Beta 0.11 · Fase 5: audio de escritorio del participante (jitter propio,
+    /// independiente del de voz — §5: búfer independiente).
+    pub desk: Jitter,
+    /// tramas de audio de escritorio recibidas (para «te reciben» del escritorio)
+    pub desk_rx: u32,
 }
 
 /// Igualador de volumen por persona (Beta 5 QoL): estima en silencio el nivel

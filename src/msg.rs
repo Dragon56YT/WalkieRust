@@ -99,48 +99,24 @@ pub enum Action {
     SetOverlayCfg(u8, u8, u8, u8, bool, bool, bool), // overlay: esquina, alpha, escala, monitor, ping, nombres, auto-ocultar
     FinishWizard,                                    // guía de primera vez: marcar vista
     RestartWizard,                                   // repetir la guía de primera vez
-    // Beta 0.11: Debug Mode, Resumen de calidad, Mic Sidetone
-    SetDebugMode(bool),
-    ResetDebugStats,
-    ExportDebugReport,
-    SetAutoCallSummary(bool),
-    RequestDebugSnapshot,
-    SetSidetone(bool),
-    SetSidetoneVol(f32),
-    SetSidetoneOnlyInCall(bool),
-    ToggleSidetoneTest,
-    // Beta 0.11: Compartir pantalla, Cámara y Audio del escritorio (14 controles + ajustes)
-    RefreshShareSources,
-    SelectShareSource(u8, usize), // kind: 0=monitor, 1=ventana, 2=región; index
-    SetShareRegion(i32, i32, u32, u32),
-    PreviewShareSource,
-    StartScreenShare,
-    PauseScreenShare,
-    ResumeScreenShare,
-    StopScreenShare,
-    SetShareRes(u8),
-    SetShareFps(u8),
-    SetShareBitrate(u32),
-    SetShareAutoQuality(bool),
-    SetShareCursor(bool),
-    SetShareAllowBg(bool),
-    SetSharePerm(u8),
-    SetDesktopAudio(bool),
-    SetDesktopAudioVol(f32),
-    ToggleDesktopAudioLocalMute,
-    RefreshCameras,
-    SelectCamera(String),
-    PreviewCamera,
-    StartCamera,
-    StopCamera,
-    SetCamRes(u8),
-    SetCamFps(u8),
-    SetCamSelfPreview(bool),
-    SetCamAllowBg(bool),
-    SetVideoLayout(u8),
-    ToggleVideoFit,
-    ToggleVideoFullscreen,
-    ToggleHideRemoteCam,
+    // Beta 0.11 · Modo Debug (laboratorio técnico: Ajustes → Avanzado → Diagnóstico)
+    SetDebugMode(bool),    // activar/desactivar el Modo Debug (coste 0 apagado)
+    SetDebugSummary(bool), // mostrar el resumen de calidad al colgar
+    ExportDebugReport,     // EXPORTAR INFORME DEBUG (.txt saneado en Descargas)
+    ResetDiagStats,        // reiniciar las estadísticas de la sesión
+    // Beta 0.11 · Fases 2–5: Sidetone, pantalla, cámara y audio de escritorio
+    SetSide(bool),             // Sidetone: interruptor de monitorización de micro
+    SetSideVol(f32),           // Sidetone: volumen propio 0..2
+    SetSideCallOnly(bool),     // Sidetone: solo durante llamadas (no en prueba)
+    ShareScreen(ShareSpec),    // compartir pantalla/ventana/región (Lane 0)
+    StopShare(u8),             // parar el carril 0 pantalla / 1 cámara
+    ShareCamera(CamSpec),      // transmitir la cámara por el carril 1
+    RefreshShareList,          // re-enumerar monitores/ventanas/cámaras
+    ToggleDesk,                // audio del escritorio ON/OFF (WASAPI loopback)
+    SetDeskVol(f32),           // volumen del audio de escritorio recibido 0..2
+    SetShareExclude(bool),     // excluir la propia ventana de la captura de pantalla
+    SetDeskMuted(bool),        // silenciar solo el escritorio (no la voz)
+    TogglePeerCam(EndpointId), // ocultar/mostrar la cámara de ese participante
 }
 
 /// Eventos que la lógica/envío envían a la interfaz.
@@ -201,49 +177,66 @@ pub enum UiEvent {
     Probing(bool),           // sonda «¿quién está?» en marcha / terminada
     Presets(Vec<String>),    // recargar la lista de presets con nombre
     WizardOpen,              // abrir la guía de primera vez
-    // Beta 0.11: Debug Mode, Resumen de calidad, Sidetone y Multimedia
-    DebugSnapshot(crate::debug_metrics::DebugUiSnapshot),
-    DebugExported(String),
-    CallSummary(crate::debug_metrics::CallQualitySummary),
-    ShareSources {
-        monitors: Vec<String>,
-        windows: Vec<String>,
+    // Beta 0.11 · Fases 2–5
+    ShareState {
+        screen: bool, // ¿estamos compartiendo pantalla (Lane 0)?
+        camera: bool, // ¿cámara activa (Lane 1)?
+        desk: bool,   // ¿audio del escritorio activo?
+        src: String,  // descripción de la fuente de pantalla activa
     },
-    CameraList(Vec<String>, Vec<String>), // nombres, formatos reales
-    SharePreview {
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
-    CameraPreview {
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
-    RemoteScreenFrame {
-        from_name: String,
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
-    RemoteCamFrame {
-        from_name: String,
-        width: u32,
-        height: u32,
-        rgba: Vec<u8>,
-    },
-    MediaStatus {
-        share_live: bool,
-        share_paused: bool,
-        sharer_name: String,
-        share_warning: String,
-        cam_live: bool,
-        cam_state: String,
-        desk_audio_on: bool,
-        desk_audio_muted: bool,
-        layout: u8,
-        quality_txt: String,
-        hw_txt: String,
-        share_perm: u8,
-    },
+    ShareList(Vec<ShareSrc>), // monitores/ventanas/cámaras para el diálogo
+    CamList(Vec<CamDev>),     // cámaras con sus combinaciones reales
+}
+
+/// Fuente de captura enumerable para el diálogo «Compartir pantalla».
+#[derive(Clone, Debug)]
+pub struct ShareSrc {
+    /// 0 monitor · 1 ventana · 2 patrón de prueba
+    pub kind: u8,
+    /// índice de monitor o handle de ventana (0 en patrón)
+    pub id: u64,
+    pub title: String,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// Cámara enumerable con las combinaciones que reporta el dispositivo.
+#[derive(Clone, Debug)]
+pub struct CamDev {
+    pub id: String,
+    pub name: String,
+    /// (ancho, alto, fps) reales del dispositivo — solo se ofrecen estas.
+    pub caps: Vec<(u32, u32, u8)>,
+}
+
+/// Pedido de compartir pantalla (Action::ShareScreen).
+#[derive(Clone, Debug)]
+pub struct ShareSpec {
+    /// 0 monitor idx · 1 ventana hwnd · 2 región {x,y,w,h} · 3 patrón de prueba
+    pub kind: u8,
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    /// 0..4 → 480p · 720p · 1080p · 1440p · 2160p
+    pub res: u8,
+    /// 15 · 30 · 60
+    pub fps: u8,
+    /// 0 baja · 1 media · 2 alta (JPEG 60/72/85)
+    pub quality: u8,
+}
+
+/// Pedido de transmitir cámara (Action::ShareCamera).
+/// Los campos de dispositivo los abrirá el backend Media Foundation (beta2);
+/// el carril de transporte ya está completo.
+#[allow(dead_code)] // se leerán al abrir el dispositivo real (beta2)
+#[derive(Clone, Debug)]
+pub struct CamSpec {
+    pub dev: String, // id de cámara (cadena de plataforma)
+    pub w: u32,
+    pub h: u32,
+    pub fps: u8,
+    /// 0 baja · 1 media · 2 alta
+    pub quality: u8,
 }

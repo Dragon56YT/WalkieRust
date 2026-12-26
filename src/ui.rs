@@ -10,14 +10,16 @@ use crate::msg::{Action, UiEvent};
 use crate::state::{get_f32, Peers, Recon};
 use iroh::EndpointId;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::sync::atomic::Ordering;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    ChatRow, FriendRow, GroupRow, MainWindow, MemRow, NoteRow, PartRow, RecentRow, ReqRow, XferRow,
+    CamRow, ChatRow, DebugWin, DiagEventRow, DiagPeerRow, FriendRow, GroupRow, MainWindow, MemRow,
+    NoteRow, PartRow, RecentRow, ReqRow, ShareRow, VideoTile, XferRow,
 };
 
 /// marcas de tiempo de los avisos, alineadas con las filas del modelo
@@ -99,6 +101,31 @@ pub fn run(
         ui.set_ov_show_ping(s.settings.ov_show_ping);
         ui.set_ov_show_names(s.settings.ov_show_names);
         ui.set_ov_autohide(s.settings.ov_autohide);
+        // Beta 0.11 · Modo Debug: el modo no se persiste (arranca APAGADO,
+        // coste 0); solo se recuerda si quiere el resumen al colgar.
+        ui.set_dbg_on(crate::diag::enabled());
+        ui.set_dbg_summary(s.settings.dbg_auto_summary);
+        // Beta 0.11 · Fase 2: Sidetone (persistido; activo = monitor local)
+        ui.set_side_on(s.settings.side);
+        ui.set_side_vol((s.settings.side_vol / 2.0).clamp(0.0, 1.0));
+        ui.set_side_vol_txt(format!("{} %", (s.settings.side_vol * 100.0).round() as i32).into());
+        ui.set_side_call_only(s.settings.side_call_only);
+        // Beta 0.11 · Fases 3–5: ajustes de compartido recordados
+        ui.set_share_res(s.settings.share_res.min(4) as i32);
+        ui.set_share_fps(match s.settings.share_fps {
+            15 => 0,
+            60 => 2,
+            _ => 1,
+        });
+        ui.set_share_quality(s.settings.share_quality.min(2) as i32);
+        ui.set_share_exclude(s.settings.share_exclude);
+        ui.set_desk_vol((s.settings.desk_vol / 2.0).clamp(0.0, 1.0));
+        ui.set_desk_vol_txt(format!("{} %", (s.settings.desk_vol * 100.0).round() as i32).into());
+        ui.set_desk_muted(s.settings.desk_muted);
+        ui.set_share_list(ModelRc::new(VecModel::from(Vec::<ShareRow>::new())));
+        ui.set_cam_list(ModelRc::new(VecModel::from(Vec::<CamRow>::new())));
+        ui.set_video_tiles(ModelRc::new(VecModel::from(Vec::<VideoTile>::new())));
+        ui.set_video_imgs(ModelRc::new(VecModel::from(Vec::<slint::Image>::new())));
         let preset_names: Vec<SharedString> = s
             .settings
             .presets
@@ -110,7 +137,8 @@ pub fn run(
             ui.set_compact_mode(true);
         }
         // Guía de primera vez (Beta 6 QoL): solo si nunca la vio y no tiene nada.
-        want_wizard = !s.settings.first_run_done && s.settings.my_name.is_empty();
+        want_wizard =
+            !s.settings.first_run_done && s.friends.is_empty() && s.settings.my_name.is_empty();
         crate::overlay::set_cfg(crate::overlay::OverlayCfg::from_settings(
             s.settings.ov_corner,
             s.settings.ov_alpha,
@@ -354,6 +382,145 @@ pub fn run(
     let tx = actions.clone();
     ui.on_save_report(move || {
         let _ = tx.send(Action::SaveReport);
+    });
+    // ---- Beta 0.11 · Modo Debug (laboratorio técnico) ----
+    let tx_dbg = actions.clone();
+    let weak_dbg = ui.as_weak();
+    ui.on_toggle_debug(move || {
+        let next = if let Some(u) = weak_dbg.upgrade() {
+            let n = !u.get_dbg_on();
+            u.set_dbg_on(n);
+            n
+        } else {
+            !crate::diag::enabled()
+        };
+        if !next {
+            // apagar el modo cierra el panel (no deja datos colgados)
+            close_debug_panel();
+        }
+        let _ = tx_dbg.send(Action::SetDebugMode(next));
+    });
+    let tx_dsum = actions.clone();
+    let weak_dsum = ui.as_weak();
+    ui.on_toggle_dbg_summary(move |on| {
+        if let Some(u) = weak_dsum.upgrade() {
+            u.set_dbg_summary(on);
+        }
+        let _ = tx_dsum.send(Action::SetDebugSummary(on));
+    });
+    let tx_pane = actions.clone();
+    ui.on_open_debug_panel(move || {
+        show_debug_panel(&tx_pane);
+    });
+    let tx_dexp = actions.clone();
+    ui.on_export_debug_report(move || {
+        let _ = tx_dexp.send(Action::ExportDebugReport);
+    });
+    let tx_drst = actions.clone();
+    ui.on_reset_diag_stats(move || {
+        let _ = tx_drst.send(Action::ResetDiagStats);
+    });
+    // ---- Beta 0.11 · Fase 2: Sidetone (monitor local del micro) ----
+    let tx_side = actions.clone();
+    let weak_side = ui.as_weak();
+    ui.on_set_side(move |on| {
+        if let Some(u) = weak_side.upgrade() {
+            u.set_side_on(on);
+        }
+        let _ = tx_side.send(Action::SetSide(on));
+    });
+    let tx_sv = actions.clone();
+    let weak_sv = ui.as_weak();
+    ui.on_set_side_vol(move |v| {
+        let v = v.clamp(0.0, 1.0) * 2.0;
+        let _ = tx_sv.send(Action::SetSideVol(v));
+        if let Some(u) = weak_sv.upgrade() {
+            u.set_side_vol_txt(format!("{} %", (v * 100.0).round() as i32).into());
+        }
+    });
+    let tx_sco = actions.clone();
+    let weak_sco = ui.as_weak();
+    ui.on_set_side_call_only(move |on| {
+        if let Some(u) = weak_sco.upgrade() {
+            u.set_side_call_only(on);
+        }
+        let _ = tx_sco.send(Action::SetSideCallOnly(on));
+    });
+    // ---- Beta 0.11 · Fases 3–5: pantalla, cámara y escritorio ----
+    let tx_rsl = actions.clone();
+    ui.on_refresh_share_list(move || {
+        let _ = tx_rsl.send(Action::RefreshShareList);
+    });
+    let tx_sh = actions.clone();
+    ui.on_share_screen(move |kind, id, res, fps, quality| {
+        // fps llega como índice del Seg (0/1/2 → 15/30/60)
+        let fps = [15u8, 30, 60][fps.clamp(0, 2) as usize];
+        let _ = tx_sh.send(Action::ShareScreen(crate::msg::ShareSpec {
+            kind: kind.clamp(0, 3) as u8,
+            // handles de ventana Win32: USER garantiza que caben en 32 bits
+            id: id.max(0) as u32 as u64,
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+            res: res.clamp(0, 4) as u8,
+            fps,
+            quality: quality.clamp(0, 2) as u8,
+        }));
+    });
+    let tx_sts = actions.clone();
+    ui.on_stop_share_screen(move || {
+        let _ = tx_sts.send(Action::StopShare(0));
+    });
+    let tx_cam = actions.clone();
+    ui.on_share_camera(move |dev| {
+        let _ = tx_cam.send(Action::ShareCamera(crate::msg::CamSpec {
+            dev: dev.to_string(),
+            w: 1280,
+            h: 720,
+            fps: 30,
+            quality: 1,
+        }));
+    });
+    let tx_stc = actions.clone();
+    ui.on_stop_share_camera(move || {
+        let _ = tx_stc.send(Action::StopShare(1));
+    });
+    let tx_sex = actions.clone();
+    let weak_sex = ui.as_weak();
+    ui.on_set_share_exclude(move |on| {
+        if let Some(u) = weak_sex.upgrade() {
+            u.set_share_exclude(on);
+        }
+        let _ = tx_sex.send(Action::SetShareExclude(on));
+    });
+    let tx_dk = actions.clone();
+    ui.on_toggle_desk(move || {
+        let _ = tx_dk.send(Action::ToggleDesk);
+    });
+    let tx_dv = actions.clone();
+    let weak_dv = ui.as_weak();
+    ui.on_set_desk_vol(move |v| {
+        let v = v.clamp(0.0, 1.0) * 2.0;
+        let _ = tx_dv.send(Action::SetDeskVol(v));
+        if let Some(u) = weak_dv.upgrade() {
+            u.set_desk_vol_txt(format!("{} %", (v * 100.0).round() as i32).into());
+        }
+    });
+    let tx_dm = actions.clone();
+    let weak_dm = ui.as_weak();
+    ui.on_toggle_desk_mute(move || {
+        if let Some(u) = weak_dm.upgrade() {
+            let next = !u.get_desk_muted();
+            u.set_desk_muted(next);
+            let _ = tx_dm.send(Action::SetDeskMuted(next));
+        }
+    });
+    let tx_pc = actions.clone();
+    ui.on_toggle_peer_cam(move |key| {
+        if let Ok(id) = key.parse::<EndpointId>() {
+            let _ = tx_pc.send(Action::TogglePeerCam(id));
+        }
     });
     let tx = actions.clone();
     ui.on_export_backup(move || {
@@ -715,389 +882,6 @@ pub fn run(
         let _ = tx.send(Action::RestartWizard);
     });
     // buscar en Ajustes (Beta 6 QoL): filtra secciones enteras por palabras clave
-    // ---- Beta 0.11: cargar valores guardados en la interfaz ----
-    {
-        let s = store.lock().unwrap();
-        ui.set_debug_enabled(crate::diag::enabled());
-        ui.set_auto_call_summary(s.settings.auto_call_summary);
-        ui.set_sidetone_on(s.settings.sidetone_enabled);
-        ui.set_sidetone_vol(s.settings.sidetone_vol.clamp(0.0, 1.0));
-        ui.set_sidetone_only_call(s.settings.sidetone_only_in_call);
-        let out_lbl = format_dev_label(&s.settings.output, false);
-        ui.set_sidetone_speaker_warn(crate::audio_sidetone::likely_speakers(&out_lbl));
-        ui.set_share_res(s.settings.share_res.min(4) as i32);
-        ui.set_share_fps_idx(match s.settings.share_fps {
-            15 => 0,
-            60 => 2,
-            _ => 1,
-        });
-        ui.set_share_auto(s.settings.share_auto_quality);
-        ui.set_share_cursor(s.settings.share_cursor);
-        ui.set_share_allow_bg(s.settings.share_allow_bg);
-        ui.set_share_perm(s.settings.share_perm.min(1) as i32);
-        ui.set_share_hw_txt(crate::video_codec::hw_available_label().into());
-        ui.set_desk_audio_on(s.settings.desk_audio_enabled);
-        ui.set_desk_audio_vol(s.settings.desk_audio_vol.clamp(0.0, 2.0) / 2.0);
-        ui.set_cam_res(s.settings.cam_res.min(4) as i32);
-        ui.set_cam_fps_idx(match s.settings.cam_fps {
-            15 => 0,
-            60 => 2,
-            _ => 1,
-        });
-        ui.set_cam_self_preview(s.settings.cam_self_preview);
-        ui.set_cam_allow_bg(s.settings.cam_allow_bg);
-        if let Some(ref c) = s.settings.cam_device {
-            ui.set_cam_selected(c.clone().into());
-        }
-    }
-
-    // ---- Beta 0.11 callbacks ----
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_debug_mode(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_debug_enabled();
-                u.set_debug_enabled(on);
-                let _ = tx.send(Action::SetDebugMode(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_reset_debug_stats(move || {
-            let _ = tx.send(Action::ResetDebugStats);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_export_debug_report(move || {
-            let _ = tx.send(Action::ExportDebugReport);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_auto_summary(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_auto_call_summary();
-                u.set_auto_call_summary(on);
-                let _ = tx.send(Action::SetAutoCallSummary(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_refresh_debug_snap(move || {
-            let _ = tx.send(Action::RequestDebugSnapshot);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_sidetone(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_sidetone_on();
-                u.set_sidetone_on(on);
-                let _ = tx.send(Action::SetSidetone(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_set_sidetone_vol(move |v| {
-            let _ = tx.send(Action::SetSidetoneVol(v));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_sidetone_only_call(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_sidetone_only_call();
-                u.set_sidetone_only_call(on);
-                let _ = tx.send(Action::SetSidetoneOnlyInCall(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_sidetone_test(move || {
-            if let Some(u) = w.upgrade() {
-                let next = !u.get_sidetone_testing();
-                u.set_sidetone_testing(next);
-            }
-            let _ = tx.send(Action::ToggleSidetoneTest);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_refresh_share_sources(move || {
-            let _ = tx.send(Action::RefreshShareSources);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_select_share_source(move |k, i| {
-            let _ = tx.send(Action::SelectShareSource(k.max(0) as u8, i.max(0) as usize));
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_apply_share_region(move |xs, ys, ws, hs| {
-            let x = xs.trim().parse::<i32>().unwrap_or(0);
-            let y = ys.trim().parse::<i32>().unwrap_or(0);
-            let w = ws.trim().parse::<u32>().unwrap_or(1280);
-            let h = hs.trim().parse::<u32>().unwrap_or(720);
-            let _ = tx.send(Action::SetShareRegion(x, y, w, h));
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_preview_share_source(move || {
-            let _ = tx.send(Action::PreviewShareSource);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_start_screen_share(move || {
-            let _ = tx.send(Action::StartScreenShare);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_pause_screen_share(move || {
-            let _ = tx.send(Action::PauseScreenShare);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_resume_screen_share(move || {
-            let _ = tx.send(Action::ResumeScreenShare);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_stop_screen_share(move || {
-            let _ = tx.send(Action::StopScreenShare);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_set_share_res(move |r| {
-            if let Some(u) = w.upgrade() {
-                u.set_share_res(r);
-            }
-            let _ = tx.send(Action::SetShareRes(r.clamp(0, 4) as u8));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_set_share_fps(move |idx| {
-            if let Some(u) = w.upgrade() {
-                u.set_share_fps_idx(idx);
-            }
-            let fps = match idx {
-                0 => 15,
-                2 => 60,
-                _ => 30,
-            };
-            let _ = tx.send(Action::SetShareFps(fps));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_share_auto(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_share_auto();
-                u.set_share_auto(on);
-                let _ = tx.send(Action::SetShareAutoQuality(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_share_cursor(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_share_cursor();
-                u.set_share_cursor(on);
-                let _ = tx.send(Action::SetShareCursor(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_share_allow_bg(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_share_allow_bg();
-                u.set_share_allow_bg(on);
-                let _ = tx.send(Action::SetShareAllowBg(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_set_share_perm(move |p| {
-            if let Some(u) = w.upgrade() {
-                u.set_share_perm(p);
-            }
-            let _ = tx.send(Action::SetSharePerm(if p == 1 { 1 } else { 0 }));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_desk_audio(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_desk_audio_on();
-                u.set_desk_audio_on(on);
-                let _ = tx.send(Action::SetDesktopAudio(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_set_desk_audio_vol(move |v| {
-            let _ = tx.send(Action::SetDesktopAudioVol(v * 2.0));
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_toggle_desk_audio_mute(move || {
-            let _ = tx.send(Action::ToggleDesktopAudioLocalMute);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_refresh_cameras(move || {
-            let _ = tx.send(Action::RefreshCameras);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_select_camera(move |name| {
-            if let Some(u) = w.upgrade() {
-                u.set_cam_selected(name.clone());
-            }
-            let _ = tx.send(Action::SelectCamera(name.to_string()));
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_preview_camera(move || {
-            let _ = tx.send(Action::PreviewCamera);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_start_camera(move || {
-            let _ = tx.send(Action::StartCamera);
-        });
-    }
-    {
-        let tx = actions.clone();
-        ui.on_stop_camera(move || {
-            let _ = tx.send(Action::StopCamera);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_set_cam_res(move |r| {
-            if let Some(u) = w.upgrade() {
-                u.set_cam_res(r);
-            }
-            let _ = tx.send(Action::SetCamRes(r.clamp(0, 4) as u8));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_set_cam_fps(move |idx| {
-            if let Some(u) = w.upgrade() {
-                u.set_cam_fps_idx(idx);
-            }
-            let fps = match idx {
-                0 => 15,
-                2 => 60,
-                _ => 30,
-            };
-            let _ = tx.send(Action::SetCamFps(fps));
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_cam_self_preview(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_cam_self_preview();
-                u.set_cam_self_preview(on);
-                let _ = tx.send(Action::SetCamSelfPreview(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_cam_allow_bg(move || {
-            if let Some(u) = w.upgrade() {
-                let on = !u.get_cam_allow_bg();
-                u.set_cam_allow_bg(on);
-                let _ = tx.send(Action::SetCamAllowBg(on));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_cycle_video_layout(move || {
-            if let Some(u) = w.upgrade() {
-                let next = (u.get_video_layout() + 1) % 4;
-                u.set_video_layout(next);
-                let _ = tx.send(Action::SetVideoLayout(next as u8));
-            }
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_video_fit(move || {
-            if let Some(u) = w.upgrade() {
-                u.set_video_fit(!u.get_video_fit());
-            }
-            let _ = tx.send(Action::ToggleVideoFit);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_video_fullscreen(move || {
-            if let Some(u) = w.upgrade() {
-                u.set_video_fullscreen(!u.get_video_fullscreen());
-            }
-            let _ = tx.send(Action::ToggleVideoFullscreen);
-        });
-    }
-    {
-        let tx = actions.clone();
-        let w = ui.as_weak();
-        ui.on_toggle_hide_remote_cam(move || {
-            if let Some(u) = w.upgrade() {
-                u.set_hide_remote_cam(!u.get_hide_remote_cam());
-            }
-            let _ = tx.send(Action::ToggleHideRemoteCam);
-        });
-    }
-
-    // buscar en Ajustes (Beta 6 QoL): filtra secciones enteras por palabras clave
     let weak_search = ui.as_weak();
     ui.on_search_settings(move |q| {
         if let Some(u) = weak_search.upgrade() {
@@ -1354,6 +1138,7 @@ pub fn run(
     let call_start_p = call_start.clone();
     let my_id_slot: Arc<Mutex<Option<EndpointId>>> = Arc::new(Mutex::new(None));
     let my_id_ev = my_id_slot.clone();
+    let actions_ev = actions.clone();
     std::thread::Builder::new()
         .name("eventos-ui".into())
         .stack_size(128 * 1024)
@@ -1370,13 +1155,93 @@ pub fn run(
                 let probes = probes_p.clone();
                 let notes = notes_l2.clone();
                 let call_start = call_start_p.clone();
+                let actions = actions_ev.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(ui) = weak.upgrade() else { return };
-                    apply(&ui, &store, &peers, &probes, &notes, &call_start, e);
+                    apply(
+                        &ui,
+                        &store,
+                        &peers,
+                        &probes,
+                        &notes,
+                        &call_start,
+                        &actions,
+                        e,
+                    );
                 });
             }
         })
         .unwrap();
+
+    // ---- hilo de vídeo recibido (Beta 0.11 · fase 4) ----
+    // Pinta los mosaicos SOLO cuando llega un frame nuevo (contador `gen` por
+    // carril y persona): sin vídeo su coste es un lock corto + hashmap vacío
+    // cada 66 ms (nada). Al colgar limpia el mosaico y suelta el mapa.
+    {
+        let weak = ui.as_weak();
+        let peers_v = peers.clone();
+        let ctl_v = engine.ctl.clone();
+        std::thread::Builder::new()
+            .name("video-ui".into())
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let mut seen: std::collections::HashMap<(EndpointId, u8), u64> =
+                    std::collections::HashMap::new();
+                let mut tiles: Vec<crate::video::RxFrame> = Vec::new();
+                let mut was_in_call = false;
+                loop {
+                    let in_call = ctl_v.in_call.load(Ordering::Relaxed);
+                    if in_call {
+                        was_in_call = true;
+                        let frames = crate::video::collect_changed(&peers_v, &mut seen);
+                        for f in frames {
+                            match tiles.iter_mut().find(|t| t.id == f.id && t.lane == f.lane) {
+                                Some(t) => *t = f,
+                                None => tiles.push(f),
+                            }
+                        }
+                        // cámaras ocultas: fuera del mosaico (sin tirar el carril)
+                        tiles.retain(|t| !t.cam_hidden);
+                        if !tiles.is_empty() {
+                            // orden estable: primero la pantalla, luego cámaras por nombre
+                            tiles.sort_by(|a, b| {
+                                (a.lane as u8, a.name.as_str())
+                                    .cmp(&(b.lane as u8, b.name.as_str()))
+                            });
+                            let list = tiles.clone();
+                            let weak = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let Some(ui) = weak.upgrade() else { return };
+                                let pairs: Vec<(VideoTile, slint::Image)> =
+                                    list.iter().filter_map(tile_of).collect();
+                                let rows: Vec<VideoTile> =
+                                    pairs.iter().map(|(t, _)| t.clone()).collect();
+                                let imgs: Vec<slint::Image> =
+                                    pairs.into_iter().map(|(_, i)| i).collect();
+                                ui.set_video_tiles(ModelRc::new(VecModel::from(rows)));
+                                ui.set_video_imgs(ModelRc::new(VecModel::from(imgs)));
+                            });
+                        }
+                    } else if was_in_call {
+                        was_in_call = false;
+                        seen.clear();
+                        tiles.clear();
+                        let weak = weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(ui) = weak.upgrade() else { return };
+                            ui.set_video_tiles(ModelRc::new(VecModel::from(
+                                Vec::<VideoTile>::new(),
+                            )));
+                            ui.set_video_imgs(ModelRc::new(VecModel::from(
+                                Vec::<slint::Image>::new(),
+                            )));
+                        });
+                    }
+                    std::thread::sleep(Duration::from_millis(66)); // ~15 fps de UI
+                }
+            })
+            .unwrap();
+    }
 
     // ---- hilo de refresco (se pausa por completo y libera RAM al minimizar) ----
     let weak = ui.as_weak();
@@ -1400,11 +1265,11 @@ pub fn run(
             let mut did_startup_trim = false;
             let mut test_quiet_ticks: u32 = 0;
             let mut last_tray_kind: u8 = 255;
-            let mut last_audio = (false, false, false);
             let mut last_speak: Instant = Instant::now();
             let mut pushed_ov_cfg: Option<crate::overlay::OverlayCfg> = None;
             let boot_at = Instant::now();
             loop {
+                let t_iter = Instant::now(); // Beta 0.11: período real del refresco (Modo Debug)
                 if !did_startup_trim && boot_at.elapsed() >= Duration::from_secs(2) {
                     did_startup_trim = true;
                     trim_working_set();
@@ -1449,20 +1314,15 @@ pub fn run(
                 // Beta 5 QoL: renovar «visto hace X» y chips EN LLAMADA cada ~36 s
                 // (0 sondeo de red: solo datos locales que ya están en memoria).
                 let refresh_due = tick % 120 == 0;
-                let audio = audio_state(&ctl);
-                let audio_changed = audio != last_audio;
-                last_audio = audio;
+                // Beta 0.11: con el panel de diagnóstico abierto no hay reposo total.
+                let dbg_panel_open = DBG_OPEN.load(Ordering::Relaxed);
 
                 // En reposo (sin llamada ni prueba de micro), refresco mucho más espaciado.
-                if !need_fast
-                    && !audio_changed
-                    && errs.is_empty()
-                    && notes_empty
-                    && !check_devs
-                    && !refresh_due
+                if !need_fast && errs.is_empty() && notes_empty && !check_devs && !refresh_due
+                    && !dbg_panel_open
                 {
                     tick = tick.wrapping_add(1);
-                    sleep_until_audio_change(&ctl, audio, 300);
+                    std::thread::sleep(Duration::from_millis(300));
                     continue;
                 }
 
@@ -1531,7 +1391,8 @@ pub fn run(
                 }
                 let level = if need_fast { ctl.mic_level() } else { 0.0 };
                 let peak = if test { get_f32(&ctl.mic_peak) } else { 0.0 };
-                let ctl_ui = ctl.clone();
+                let muted = ctl.mic_muted.load(Ordering::Relaxed);
+                let deaf = ctl.deafened.load(Ordering::Relaxed);
                 let ptt = ctl.ptt.load(Ordering::Relaxed);
                 let thr = get_f32(&ctl.threshold);
                 let mic_hint: String = if test {
@@ -1575,8 +1436,6 @@ pub fn run(
                         refresh_recents(&ui, &store_r);
                     }
                     ui.set_mic_level(level.min(1.0));
-                    // Se lee al pintar, no antes: así nunca se repinta un estado ya viejo.
-                    let (muted, deaf, test) = audio_state(&ctl_ui);
                     ui.set_mic_muted(muted);
                     ui.set_deafened(deaf);
                     ui.set_ptt_active(ptt);
@@ -1603,35 +1462,25 @@ pub fn run(
                         refresh_devices_if_changed(&ui, &engine, &dev_cache);
                     }
                 });
-                sleep_until_audio_change(&ctl, audio, if need_fast { 120 } else { 250 });
+                // Beta 0.11 · Modo Debug: período real de este ciclo al anillo
+                // de métricas (trabajo + descanso; no-op con el modo apagado).
+                let sleep_ms = if need_fast { 120.0 } else { 250.0 };
+                crate::diag::note_ui_tick(t_iter.elapsed().as_millis() as f32 + sleep_ms);
+                // Refresco del panel de diagnóstico (cada ~0,5 s solo si existe).
+                if tick % 4 == 0 && dbg_panel_open {
+                    if let Some(snap) = crate::diag::panel_snapshot() {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            update_debug_panel(snap);
+                        });
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(if need_fast { 120 } else { 250 }));
             }
         })
         .unwrap();
 
     if let Err(e) = ui.run() {
         crate::log::error(&format!("interfaz: {e:#}"));
-    }
-}
-
-/// (micro silenciado, ensordecido, prueba de micro)
-fn note_debug_tick() {
-    crate::diag::note_ui_tick();
-}
-
-fn audio_state(ctl: &crate::audio::Ctl) -> (bool, bool, bool) {
-    (
-        ctl.mic_muted.load(Ordering::Relaxed),
-        ctl.deafened.load(Ordering::Relaxed),
-        ctl.test.load(Ordering::Relaxed),
-    )
-}
-
-/// Duerme hasta `max_ms`, pero despierta en ~15 ms si cambia el estado de audio
-/// (da igual si fue un botón, un atajo o la bandeja).
-fn sleep_until_audio_change(ctl: &crate::audio::Ctl, seen: (bool, bool, bool), max_ms: u64) {
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(max_ms) && audio_state(ctl) == seen {
-        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -1650,6 +1499,7 @@ fn initial_of(name: &str) -> SharedString {
     }
 }
 
+#[allow(clippy::too_many_arguments)] // puente de eventos de la app: ya firmado así desde Dev; agruparlo no aporta
 fn apply(
     ui: &MainWindow,
     store: &Arc<Mutex<Store>>,
@@ -1657,6 +1507,7 @@ fn apply(
     probes: &crate::friends::Probes,
     notes: &NotesList,
     call_start: &Arc<Mutex<Option<Instant>>>,
+    actions: &UnboundedSender<Action>,
     e: UiEvent,
 ) {
     match e {
@@ -1684,10 +1535,6 @@ fn apply(
             refresh_friends(ui, store, peers, probes);
         }
         UiEvent::CallEnded => {
-            ui.set_remote_screen_ok(false);
-            ui.set_remote_cam_ok(false);
-            ui.set_share_live(false);
-            ui.set_cam_live(false);
             ui.set_in_call(false);
             ui.set_compact_mode(false);
             // La espera no debe quedarse encendida para la próxima llamada.
@@ -1697,6 +1544,15 @@ fn apply(
             ui.set_n_parts(0);
             ui.set_duration("".into());
             ui.set_mute_warn(false);
+            // Beta 0.11: al colgar muere también todo lo compartido (fases 3–5)
+            ui.set_share_screen_on(false);
+            ui.set_share_camera_on(false);
+            ui.set_share_desk_on(false);
+            ui.set_share_src_txt("".into());
+            ui.set_share_dialog_open(false);
+            ui.set_cam_dialog_open(false);
+            ui.set_video_tiles(ModelRc::new(VecModel::from(Vec::<VideoTile>::new())));
+            ui.set_video_imgs(ModelRc::new(VecModel::from(Vec::<slint::Image>::new())));
             *call_start.lock().unwrap() = None;
             crate::overlay::update(crate::overlay::OverlayState::default());
             if let Some(m) = ui.get_parts().as_any().downcast_ref::<VecModel<PartRow>>() {
@@ -1707,6 +1563,12 @@ fn apply(
             refresh_friends(ui, store, peers, probes);
             refresh_recents(ui, store);
             trim_working_set();
+            // Beta 0.11 · Call Quality Summary (§3.8): con el Modo Debug activo
+            // y el ajuste pedido, el panel se abre solo con el resumen de la
+            // llamada que acaba de terminar.
+            if crate::diag::enabled() && store.lock().unwrap().settings.dbg_auto_summary {
+                show_debug_panel(actions);
+            }
         }
         UiEvent::Chat { from, text, mine } => {
             if let Some(m) = ui.get_chat().as_any().downcast_ref::<VecModel<ChatRow>>() {
@@ -1748,9 +1610,6 @@ fn apply(
             locked,
             code,
         } => {
-            if active && is_host && !ui.get_room_active() {
-                ui.set_room_info_open(true);
-            }
             ui.set_room_active(active);
             ui.set_room_is_host(is_host);
             ui.set_room_locked(locked);
@@ -1912,6 +1771,26 @@ fn apply(
             ui.set_ov_show_ping(s.settings.ov_show_ping);
             ui.set_ov_show_names(s.settings.ov_show_names);
             ui.set_ov_autohide(s.settings.ov_autohide);
+            // Beta 0.11 · Fase 2–5
+            ui.set_side_on(s.settings.side);
+            ui.set_side_vol((s.settings.side_vol / 2.0).clamp(0.0, 1.0));
+            ui.set_side_vol_txt(
+                format!("{} %", (s.settings.side_vol * 100.0).round() as i32).into(),
+            );
+            ui.set_side_call_only(s.settings.side_call_only);
+            ui.set_share_res(s.settings.share_res.min(4) as i32);
+            ui.set_share_fps(match s.settings.share_fps {
+                15 => 0,
+                60 => 2,
+                _ => 1,
+            });
+            ui.set_share_quality(s.settings.share_quality.min(2) as i32);
+            ui.set_share_exclude(s.settings.share_exclude);
+            ui.set_desk_vol((s.settings.desk_vol / 2.0).clamp(0.0, 1.0));
+            ui.set_desk_vol_txt(
+                format!("{} %", (s.settings.desk_vol * 100.0).round() as i32).into(),
+            );
+            ui.set_desk_muted(s.settings.desk_muted);
         }
         UiEvent::Screen(s) => ui.set_screen(s),
         // ---- Beta 6 QoL ----
@@ -1936,246 +1815,83 @@ fn apply(
             ui.set_wizard_step(0);
             ui.set_wizard_open(true);
         }
-        // ---- Beta 0.11 ----
-        UiEvent::DebugSnapshot(snap) => {
-            note_debug_tick();
-            let gen = format!(
-                concat!(
-                    "CPU proceso: {:.1} %\n",
-                    "RAM Working Set: {:.1} MB\n",
-                    "RAM Privada: {:.1} MB\n",
-                    "Hilos activos: {}\n",
-                    "Tiempo activo: {} s\n",
-                    "Refresco UI: {:.1} Hz\n",
-                    "Eventos alloc: {}"
-                ),
-                snap.cpu_pct,
-                snap.mem_ws_mb,
-                snap.mem_priv_mb,
-                snap.threads,
-                snap.uptime_sec,
-                snap.ui_hz,
-                snap.alloc_events
-            );
-            let net = if snap.peers.is_empty() {
-                "Sin participantes activos.".to_string()
-            } else {
-                snap.peers
-                    .iter()
-                    .map(|p| {
-                        format!(
-                            "{} ({}) · {} · {} · RTT {:.1} ms (NO boca-a-oído) · Jitter {:.1} ms · Loss {:.2} % · Late {} · TX {:.1} / RX {:.1} kbps · Recon {}",
-                            p.name,
-                            p.short_id,
-                            p.route,
-                            p.state,
-                            p.rtt_ms,
-                            p.jitter_ms,
-                            p.loss_pct,
-                            p.late_drops,
-                            p.tx_kbps,
-                            p.rx_kbps,
-                            p.reconnects
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            let aud = format!(
-                concat!(
-                    "Entrada: {:.3} @ {} Hz | Salida: {:.3} @ {} Hz\n",
-                    "Overruns: {} | Underruns: {} | Drops: {}\n",
-                    "PLC: {} | FEC: {} | Jitter: {:.1} ms\n",
-                    "Opus enc: {} µs | Opus dec: {} µs\n",
-                    "AEC: {} µs | NS: {} µs | Igualador: {}\n",
-                    "Sidetone: {} ({} µs)"
-                ),
-                snap.in_level,
-                snap.in_rate,
-                snap.out_level,
-                snap.out_rate,
-                snap.overruns,
-                snap.underruns,
-                snap.dropped_frames,
-                snap.plc_total,
-                snap.fec_total,
-                snap.jitter_ms,
-                snap.opus_enc_us,
-                snap.opus_dec_us,
-                snap.aec_us,
-                snap.ns_us,
-                if snap.leveler_on { "ON" } else { "OFF" },
-                snap.sidetone_state,
-                snap.sidetone_us
-            );
-            let v = &snap.video;
-            let vid = format!(
-                concat!(
-                    "Fuente: {} | Dispositivo: {}\n",
-                    "Resolución: {} → {} | FPS: {} → {:.1}\n",
-                    "Bitrate: {} → {:.0} kbps | Fuentes activas: {}\n",
-                    "Frames cap: {} | drop: {}\n",
-                    "Cap {} µs | Enc {} µs | Dec {} µs | Ren {} µs\n",
-                    "Encoder: {} (HW={}) | HW disp: {}\n",
-                    "Pantalla: {} | Cámara: {} | Audio PC: {}"
-                ),
-                v.active_source,
-                v.capture_device,
-                v.configured_res,
-                v.effective_res,
-                v.configured_fps,
-                v.actual_fps,
-                v.configured_kbps,
-                v.actual_kbps,
-                v.active_sources,
-                v.frames_captured,
-                v.frames_dropped,
-                v.capture_us,
-                v.encode_us,
-                v.decode_us,
-                v.render_us,
-                v.encoder_name,
-                v.is_hardware,
-                v.hw_available,
-                v.share_state,
-                v.cam_state,
-                v.desktop_audio_state
-            );
-            ui.set_dbg_general(gen.into());
-            ui.set_dbg_network(net.into());
-            ui.set_dbg_audio(aud.into());
-            ui.set_dbg_video(vid.into());
-            ui.set_dbg_rtt_spark(snap.rtt_spark.into());
-            ui.set_dbg_cpu_spark(snap.cpu_spark.into());
-            ui.set_dbg_ram_spark(snap.ram_spark.into());
-            ui.set_dbg_samples_txt(format!("{} muestras", snap.samples_count).into());
-        }
-        UiEvent::DebugExported(_path) => {}
-        UiEvent::CallSummary(s) => {
-            ui.set_sum_duration(format!("{} s", s.duration_sec).into());
-            ui.set_sum_peers(
-                if s.remote_peers.is_empty() {
-                    "—".to_string()
-                } else {
-                    s.remote_peers
-                }
-                .into(),
-            );
-            ui.set_sum_rtt(format!("{:.1} / {:.1} ms", s.mean_rtt_ms, s.max_rtt_ms).into());
-            ui.set_sum_loss(format!("{:.2} %", s.loss_pct).into());
-            ui.set_sum_underruns(format!("{} / {}", s.underruns, s.overruns).into());
-            ui.set_sum_video(
-                if s.video_used {
-                    format!("{:.1} FPS medio · {} drops", s.video_avg_fps, s.video_drops)
-                } else {
-                    "Sin vídeo".to_string()
-                }
-                .into(),
-            );
-            ui.set_summary_modal_open(true);
-        }
-        UiEvent::ShareSources { monitors, windows } => {
-            let ms: Vec<SharedString> = monitors.into_iter().map(SharedString::from).collect();
-            let ws: Vec<SharedString> = windows.into_iter().map(SharedString::from).collect();
-            ui.set_share_monitors(ModelRc::new(VecModel::from(ms)));
-            ui.set_share_windows(ModelRc::new(VecModel::from(ws)));
-        }
-        UiEvent::CameraList(cams, fmts) => {
-            let cs: Vec<SharedString> = cams.iter().cloned().map(SharedString::from).collect();
-            let fs: Vec<SharedString> = fmts.into_iter().map(SharedString::from).collect();
-            if let Some(first) = cams.first() {
-                if ui.get_cam_selected().is_empty() || ui.get_cam_selected() == "Sin cámara" {
-                    ui.set_cam_selected(first.clone().into());
-                }
-            }
-            ui.set_cam_devices(ModelRc::new(VecModel::from(cs)));
-            ui.set_cam_formats(ModelRc::new(VecModel::from(fs)));
-        }
-        UiEvent::SharePreview {
-            width,
-            height,
-            rgba,
+        // ---- Beta 0.11 · Fases 3–5: pantalla, cámara y escritorio ----
+        UiEvent::ShareState {
+            screen,
+            camera,
+            desk,
+            src,
         } => {
-            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
-                ui.set_share_preview_img(img);
-                ui.set_share_preview_ok(true);
+            ui.set_share_screen_on(screen);
+            ui.set_share_camera_on(camera);
+            ui.set_share_desk_on(desk);
+            ui.set_share_src_txt(src.into());
+        }
+        UiEvent::ShareList(srcs) => {
+            let rows: Vec<ShareRow> = srcs
+                .iter()
+                .map(|s| ShareRow {
+                    kind: s.kind as i32,
+                    // handles de ventana Win32: USER garantiza 32 bits
+                    id: s.id as u32 as i32,
+                    title: s.title.clone().into(),
+                    dims: format!("{} × {}", s.w, s.h).into(),
+                })
+                .collect();
+            ui.set_share_list(ModelRc::new(VecModel::from(rows)));
+            if ui.get_share_sel() < 0 {
+                ui.set_share_sel(0);
             }
         }
-        UiEvent::CameraPreview {
-            width,
-            height,
-            rgba,
-        } => {
-            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
-                ui.set_cam_preview_img(img);
-                ui.set_cam_preview_ok(true);
-            }
-        }
-        UiEvent::RemoteScreenFrame {
-            from_name,
-            width,
-            height,
-            rgba,
-        } => {
-            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
-                ui.set_remote_screen_from(from_name.into());
-                ui.set_remote_screen_img(img);
-                ui.set_remote_screen_ok(true);
-            }
-        }
-        UiEvent::RemoteCamFrame {
-            from_name,
-            width,
-            height,
-            rgba,
-        } => {
-            if let Some(img) = rgba_to_slint_image(width, height, &rgba) {
-                ui.set_remote_cam_from(from_name.into());
-                ui.set_remote_cam_img(img);
-                ui.set_remote_cam_ok(true);
-            }
-        }
-        UiEvent::MediaStatus {
-            share_live,
-            share_paused,
-            sharer_name,
-            share_warning,
-            cam_live,
-            cam_state,
-            desk_audio_on,
-            desk_audio_muted,
-            layout,
-            quality_txt,
-            hw_txt,
-            share_perm,
-        } => {
-            ui.set_share_live(share_live);
-            ui.set_share_paused(share_paused);
-            let no_sharer = sharer_name.is_empty();
-            ui.set_sharer_name(sharer_name.into());
-            ui.set_share_warning(share_warning.into());
-            ui.set_cam_live(cam_live);
-            ui.set_cam_state_txt(cam_state.into());
-            ui.set_desk_audio_on(desk_audio_on);
-            ui.set_desk_audio_muted(desk_audio_muted);
-            ui.set_video_layout(layout as i32);
-            ui.set_share_quality_txt(quality_txt.into());
-            ui.set_share_hw_txt(hw_txt.into());
-            ui.set_share_perm(share_perm as i32);
-            if !share_live && no_sharer {
-                ui.set_remote_screen_ok(false);
-            }
+        UiEvent::CamList(cams) => {
+            let rows: Vec<CamRow> = cams
+                .iter()
+                .map(|c| CamRow {
+                    id: c.id.clone().into(),
+                    name: c.name.clone().into(),
+                    caps: c
+                        .caps
+                        .iter()
+                        .map(|(w, h, fps)| format!("{w}×{h} {fps}fps"))
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                        .into(),
+                })
+                .collect();
+            ui.set_cam_list(ModelRc::new(VecModel::from(rows)));
         }
     }
 }
 
-fn rgba_to_slint_image(width: u32, height: u32, rgba: &[u8]) -> Option<slint::Image> {
-    if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
+/// Construye el mosaico de Slint a partir de un frame recibido (RGB8 →
+/// `SharedPixelBuffer` + `Image`). Devuelve `None` si el frame está vacío.
+fn tile_of(f: &crate::video::RxFrame) -> Option<(VideoTile, slint::Image)> {
+    if f.rgb.is_empty() || f.w == 0 || f.h == 0 {
         return None;
     }
-    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
-    buf.make_mut_bytes().copy_from_slice(rgba);
-    Some(slint::Image::from_rgba8(buf))
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(f.w, f.h);
+    let px = buf.make_mut_slice();
+    for (i, p) in px.iter_mut().enumerate() {
+        let r = f.rgb.get(i * 3).copied().unwrap_or(0);
+        let g = f.rgb.get(i * 3 + 1).copied().unwrap_or(0);
+        let b = f.rgb.get(i * 3 + 2).copied().unwrap_or(0);
+        *p = slint::Rgb8Pixel::new(r, g, b);
+    }
+    let label = if f.lane as u8 == 0 {
+        format!("PANTALLA · {}", f.name)
+    } else {
+        format!("CÁMARA · {}", f.name)
+    };
+    Some((
+        VideoTile {
+            label: label.into(),
+            key: f.id.to_string().into(),
+            is_cam: f.lane as u8 == 1,
+            w: f.w as i32,
+            h: f.h as i32,
+        },
+        slint::Image::from_rgb8(buf),
+    ))
 }
 
 /// Texto de presencia local: cuándo supimos por última vez de un amigo.
@@ -2385,10 +2101,6 @@ fn refresh_devices_if_changed(
 }
 
 #[cfg(windows)]
-pub fn is_minimized_pub() -> bool {
-    is_window_minimized()
-}
-
 fn is_window_minimized() -> bool {
     use std::sync::atomic::{AtomicIsize, Ordering};
     extern "system" {
@@ -2407,7 +2119,8 @@ fn is_window_minimized() -> bool {
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     #[inline]
     fn is_tool_window(hwnd: isize) -> bool {
-        (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) != 0
+        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }
+        &WS_EX_TOOLWINDOW != 0
     }
     static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
     let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);
@@ -2787,6 +2500,8 @@ fn snapshot(
                     reconnecting: false,
                     solo: p.solo,
                     is_friend,
+                    cam: p.video.camera.frames > 0,
+                    cam_hidden: p.video.cam_hidden,
                 },
             ));
         }
@@ -2814,6 +2529,8 @@ fn snapshot(
                     reconnecting: true,
                     solo: false,
                     is_friend: friend_ids.contains(&id.to_string()),
+                    cam: false,
+                    cam_hidden: false,
                 },
             ));
         }
@@ -2896,4 +2613,135 @@ fn expire_notes(ui: &MainWindow, notes: &NotesList) {
             i += 1;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Beta 0.11 · Modo Debug: ciclo de vida del panel de diagnóstico
+//
+// La ventana `DebugWin` vive en un thread-local del bucle de eventos (todas
+// las llamadas de abajo corren EN ese hilo: creación desde ajustes/eventos y
+// refresco desde `invoke_from_event_loop`). El `DBG_OPEN` atómico permite al
+// hilo de refresco saber si merece la pena pedir snapshot sin tocar el
+// thread-local desde otro hilo. Al cerrar, se suelta el handle y la ventana
+// se destruye (superficie de render incluida).
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static DBG_PANEL: RefCell<Option<DebugWin>> = const { RefCell::new(None) };
+}
+static DBG_OPEN: AtomicBool = AtomicBool::new(false);
+
+/// Abre (o trae al frente) el panel de diagnóstico. Solo con Modo Debug activo.
+fn show_debug_panel(actions: &UnboundedSender<Action>) {
+    if !crate::diag::enabled() {
+        return;
+    }
+    let exists = DBG_PANEL.with(|s| s.borrow().is_some());
+    if exists {
+        DBG_PANEL.with(|s| {
+            if let Some(win) = s.borrow().as_ref() {
+                let _ = win.show();
+            }
+        });
+        DBG_OPEN.store(true, Ordering::Relaxed);
+        return;
+    }
+    let Ok(win) = DebugWin::new() else {
+        return;
+    };
+    let tx = actions.clone();
+    win.on_export_requested(move || {
+        let _ = tx.send(Action::ExportDebugReport);
+    });
+    let tx = actions.clone();
+    win.on_reset_requested(move || {
+        let _ = tx.send(Action::ResetDiagStats);
+    });
+    win.on_close_requested(move || {
+        close_debug_panel();
+    });
+    // Cierre por la barra de título de la propia ventana: también se libera.
+    win.window().on_close_requested(move || {
+        close_debug_panel();
+        slint::CloseRequestResponse::HideWindow
+    });
+    if let Some(snap) = crate::diag::panel_snapshot() {
+        push_panel_snapshot(&win, snap);
+    }
+    let _ = win.show();
+    DBG_PANEL.with(|s| {
+        *s.borrow_mut() = Some(win);
+    });
+    DBG_OPEN.store(true, Ordering::Relaxed);
+}
+
+/// Cierra y libera el panel (hilo de eventos). Debe poder llamarse desde
+/// cualquier cierre que corra en ese hilo (ajustes, título, refresco).
+fn close_debug_panel() {
+    DBG_PANEL.with(|s| {
+        *s.borrow_mut() = None; // al soltar el handle la ventana se destruye
+    });
+    DBG_OPEN.store(false, Ordering::Relaxed);
+}
+
+/// Empuja una snapshot fresca al panel; si ya no existe, deja de intentarlo.
+/// Se ejecuta SIEMPRE en el hilo de eventos (viene de `invoke_from_event_loop`).
+fn update_debug_panel(snap: crate::diag::PanelSnap) {
+    DBG_PANEL.with(|s| {
+        if let Some(win) = s.borrow().as_ref() {
+            push_panel_snapshot(win, snap);
+        } else {
+            DBG_OPEN.store(false, Ordering::Relaxed);
+        }
+    });
+}
+
+fn push_panel_snapshot(win: &DebugWin, s: crate::diag::PanelSnap) {
+    win.set_ver(s.version.into());
+    win.set_os_txt(s.os.into());
+    win.set_uptime_txt(s.uptime_txt.into());
+    win.set_cpu_txt(s.cpu_txt.into());
+    win.set_cpu_chart(s.cpu_chart.into());
+    win.set_ram_txt(s.ram_txt.into());
+    win.set_ram_chart(s.ram_chart.into());
+    win.set_priv_threads_txt(s.priv_threads_txt.into());
+    win.set_ui_refresh_txt(s.ui_refresh_txt.into());
+    win.set_alloc_txt(s.alloc_txt.into());
+    win.set_net_global_txt(s.net_global_txt.into());
+    win.set_recon_txt(s.recon_txt.into());
+    win.set_rtt_chart(s.rtt_chart.into());
+    let peers: Vec<DiagPeerRow> = s
+        .peers
+        .into_iter()
+        .map(|p| DiagPeerRow {
+            name: p.name.into(),
+            rtt: p.rtt.into(),
+            route: p.route.into(),
+            buf: p.buf.into(),
+            loss: p.loss.into(),
+            rx: p.rx.into(),
+            back: p.back.into(),
+        })
+        .collect();
+    win.set_peers(ModelRc::new(VecModel::from(peers)));
+    win.set_in_out_txt(s.in_out_txt.into());
+    win.set_mic_level(s.mic_level);
+    win.set_peak_txt(s.peak_txt.into());
+    win.set_tx_rx_txt(s.tx_rx_txt.into());
+    win.set_under_txt(s.under_txt.into());
+    win.set_opus_txt(s.opus_txt.into());
+    win.set_dsp_txt(s.dsp_txt.into());
+    win.set_jbuf_txt(s.jbuf_txt.into());
+    win.set_side_txt(s.side_txt.into());
+    win.set_video_txt(s.video_txt.into());
+    win.set_summary_txt(s.summary.into());
+    let events: Vec<DiagEventRow> = s
+        .events
+        .into_iter()
+        .map(|e| DiagEventRow {
+            time: e.time.into(),
+            text: e.text.into(),
+        })
+        .collect();
+    win.set_events(ModelRc::new(VecModel::from(events)));
 }

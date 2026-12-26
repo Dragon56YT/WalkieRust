@@ -6699,13 +6699,14 @@ dependencies = [
 
 [[package]]
 name = "walkierust"
-version = "0.10.0-beta7"
+version = "0.11.0-beta2"
 dependencies = [
  "anyhow",
  "arboard",
  "blake3",
  "bytes",
  "cpal",
+ "image",
  "iroh",
  "png",
  "rusty-opus",

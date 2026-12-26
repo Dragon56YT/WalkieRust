@@ -4,8 +4,9 @@
 use crate::audio::{AudioPkt, Ctl};
 use crate::log;
 pub use crate::protocol::{
-    chat_bytes, decode_audio, decode_audio_end, decode_chat, decode_ping, decode_pong, encode_ping,
-    encode_pong, parse_hello, Hello, ALPN, AUDIO, AUDIO_END, CHAT, FILE, PING, PONG,
+    chat_bytes, decode_audio, decode_audio_end, decode_chat, decode_desk, decode_desk_end,
+    decode_ping, decode_pong, encode_ping, encode_pong, parse_hello, Hello, ALPN, AUDIO, AUDIO_END,
+    CHAT, DESK_AUDIO, DESK_AUDIO_END, FILE, PING, PONG, VIDEO_CAMERA, VIDEO_SCREEN,
 };
 use crate::state::Peers;
 use anyhow::Result;
@@ -50,8 +51,6 @@ pub enum NetEvent {
     Announce(EndpointId, EndpointId), // quien lo envía, nuevo invitado
     Chat(EndpointId, String),
     FileStream(EndpointId, RecvStream),
-    VideoStream(EndpointId, RecvStream),
-    DesktopAudioStream(EndpointId, RecvStream),
     Closed(EndpointId, u64),
 }
 
@@ -186,44 +185,6 @@ impl Net {
         }
     }
 
-    /// Envía un fotograma de vídeo en stream uni de baja prioridad (-20)
-    /// para que los datagramas de voz siempre tengan prioridad absoluta.
-    pub fn send_video_frame(conns: &[Connection], payload: Vec<u8>) {
-        for c in conns {
-            let conn = c.clone();
-            let data = payload.clone();
-            tokio::spawn(async move {
-                if let Ok(mut s) = conn.open_uni().await {
-                    let _ = s.set_priority(-20);
-                    let _ = s.write_all(&data).await;
-                    let _ = s.finish();
-                }
-            });
-        }
-    }
-
-    /// Envía un paquete de audio del escritorio en stream independiente (-15).
-    pub fn send_desktop_audio(conns: &[Connection], payload: Vec<u8>) {
-        for c in conns {
-            let conn = c.clone();
-            let data = payload.clone();
-            tokio::spawn(async move {
-                if let Ok(mut s) = conn.open_uni().await {
-                    let _ = s.set_priority(-15);
-                    let _ = s.write_all(&data).await;
-                    let _ = s.finish();
-                }
-            });
-        }
-    }
-
-    /// Difunde un mensaje de señalización multimedia a todos los participantes.
-    pub fn send_media_ctrl(conns: &[Connection], msg: &'static str) {
-        for c in conns {
-            Self::uni_write(c, msg.as_bytes().to_vec());
-        }
-    }
-
     /// Escucha conexiones entrantes.
     pub fn listen(&self) {
         let ep = self.endpoint.clone();
@@ -327,14 +288,6 @@ fn conn_task(
                                     let _ = ev.send(NetEvent::FileStream(id, s));
                                     continue;
                                 }
-                                Ok(()) if tag_byte[0] == VIDEO => {
-                                    let _ = ev.send(NetEvent::VideoStream(id, s));
-                                    continue;
-                                }
-                                Ok(()) if tag_byte[0] == DESKTOP_AUDIO => {
-                                    let _ = ev.send(NetEvent::DesktopAudioStream(id, s));
-                                    continue;
-                                }
                                 Ok(()) => {}
                                 Err(_) => continue,
                             }
@@ -397,6 +350,29 @@ fn handle_datagram(p: &Bytes, id: EndpointId, conn: &Connection, peers: &Peers) 
             if let Some(last_seq) = decode_audio_end(p) {
                 if let Some(peer) = peers.lock().unwrap().get_mut(&id) {
                     peer.jitter.mark_end(last_seq);
+                }
+            }
+        }
+        // Beta 0.11 · Fase 4: vídeo por datagrama (pantalla o cámara). El
+        // reensamblado es barato (memcpy) y la decodificación JPEG pasa a su
+        // propio hilo — el hilo de red NUNCA decodifica (la voz manda).
+        Some(&VIDEO_SCREEN) | Some(&VIDEO_CAMERA) => {
+            crate::video::rx_datagram(p, peers, id);
+        }
+        // Beta 0.11 · Fase 5: audio de escritorio — jitter PROPIO por
+        // participante, independiente del de voz (§1.5).
+        Some(&DESK_AUDIO) => {
+            if let Some((seq, opus)) = decode_desk(p) {
+                if let Some(peer) = peers.lock().unwrap().get_mut(&id) {
+                    peer.desk.push(seq, opus);
+                    peer.desk_rx = peer.desk_rx.wrapping_add(1);
+                }
+            }
+        }
+        Some(&DESK_AUDIO_END) => {
+            if let Some(last_seq) = decode_desk_end(p) {
+                if let Some(peer) = peers.lock().unwrap().get_mut(&id) {
+                    peer.desk.mark_end(last_seq);
                 }
             }
         }
@@ -483,7 +459,6 @@ pub fn voice_thread(peers: Peers, ctl: Arc<Ctl>, rx: StdReceiver<AudioPkt>) {
             match c.send_datagram(payload) {
                 Ok(()) => {
                     ctl.tx_net_ok.fetch_add(1, Ordering::Relaxed);
-                    ctl.tx_bytes.fetch_add(len as u64, Ordering::Relaxed);
                 }
                 Err(e) => {
                     ctl.tx_net_err.fetch_add(1, Ordering::Relaxed);
@@ -607,6 +582,9 @@ mod tests {
                     remote_rx_frames: 0,
                     remote_rx_at: Instant::now(),
                     solo: false,
+                    video: crate::video::PeerVideo::default(),
+                    desk: Jitter::default(),
+                    desk_rx: 0,
                 },
             );
             p2.lock().unwrap().insert(
@@ -626,6 +604,9 @@ mod tests {
                     remote_rx_frames: 0,
                     remote_rx_at: Instant::now(),
                     solo: false,
+                    video: crate::video::PeerVideo::default(),
+                    desk: Jitter::default(),
+                    desk_rx: 0,
                 },
             );
 

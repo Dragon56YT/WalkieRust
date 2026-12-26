@@ -117,6 +117,18 @@ pub fn ymd_hms(unix: u64) -> String {
 /// Antes la hora del chat usaba `now_secs() % 86400`, que es medianoche UTC:
 /// en España salía 1–2 horas atrasada (bug-hunt beta7, A-4).
 pub fn local_hhmm() -> (u32, u32) {
+    let (h, m, _) = local_hms();
+    (h, m)
+}
+
+/// Hora local con segundos `(h, m, s)` — Modo Debug (eventos del panel).
+/// Mismo mecanismo que `local_hhmm`: `GetLocalTime` en Windows, UTC fuera.
+pub fn local_hhmmss() -> (u32, u32, u32) {
+    let (h, m, s) = local_hms();
+    (h, m, s)
+}
+
+fn local_hms() -> (u32, u32, u32) {
     #[cfg(windows)]
     {
         #[repr(C)]
@@ -144,12 +156,12 @@ pub fn local_hhmm() -> (u32, u32) {
             milliseconds: 0,
         };
         unsafe { GetLocalTime(&mut st) };
-        (st.hour as u32, st.minute as u32)
+        (st.hour as u32, st.minute as u32, st.second as u32)
     }
     #[cfg(not(windows))]
     {
         let s = now_secs() % 86400;
-        ((s / 3600) as u32, ((s % 3600) / 60) as u32)
+        ((s / 3600) as u32, ((s % 3600) / 60) as u32, (s % 60) as u32)
     }
 }
 
@@ -225,7 +237,151 @@ pub fn process_mem_mb() -> (f64, f64) {
     (0.0, 0.0)
 }
 
+/// Equivalente en Linux para desarrollo/CI: RSS del propio proceso desde
+/// `/proc/self/status` (working set) y ~privada = RSS anónima. En Windows esto
+/// no se usa: allí manda `K32GetProcessMemoryInfo` de arriba.
 #[cfg(not(windows))]
 pub fn process_mem_mb() -> (f64, f64) {
-    (0.0, 0.0)
+    let mut ws = 0.0;
+    let mut anon = 0.0;
+    if let Ok(txt) = fs::read_to_string("/proc/self/status") {
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix("VmRSS:") {
+                ws = kb_field(rest);
+            } else if let Some(rest) = line.strip_prefix("RssAnon:") {
+                anon = kb_field(rest);
+            }
+        }
+    }
+    (ws, anon)
+}
+
+#[cfg(not(windows))]
+fn kb_field(rest: &str) -> f64 {
+    rest.trim()
+        .trim_end_matches("kB")
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        / 1024.0
+}
+
+/// Segundos de CPU (usuario+núcleo) acumulados por ESTE proceso, para el
+/// Modo Debug (uso de CPU = delta entre muestras). 0 si no se puede leer.
+#[cfg(windows)]
+pub fn process_cpu_secs() -> f64 {
+    #[repr(C)]
+    struct FileTime {
+        lo: u32,
+        hi: u32,
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(
+            proc: isize,
+            creation: *mut FileTime,
+            exit: *mut FileTime,
+            kernel: *mut FileTime,
+            user: *mut FileTime,
+        ) -> i32;
+    }
+    unsafe {
+        let mut k = FileTime { lo: 0, hi: 0 };
+        let mut u = FileTime { lo: 0, hi: 0 };
+        if GetProcessTimes(
+            GetCurrentProcess(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut k,
+            &mut u,
+        ) != 0
+        {
+            let to_secs = |t: &FileTime| ((t.hi as u64) << 32 | t.lo as u64) as f64 / 10_000_000.0;
+            return to_secs(&k) + to_secs(&u);
+        }
+    }
+    0.0
+}
+
+/// En Linux: utime+stime de `/proc/self/stat` (en ticks de 100 Hz).
+#[cfg(not(windows))]
+pub fn process_cpu_secs() -> f64 {
+    let ticks = proc_stat_ticks();
+    ticks.map(|(u, s)| (u + s) as f64 / 100.0).unwrap_or(0.0)
+}
+
+#[cfg(not(windows))]
+fn proc_stat_ticks() -> Option<(u64, u64)> {
+    let stat = fs::read_to_string("/proc/self/stat").ok()?;
+    // campos: pid (comm) state ... el comm puede contener espacios/paréntesis:
+    // se corta tras el ÚLTIMO ')'.
+    let tail = stat.rsplit(')').next()?;
+    let f: Vec<&str> = tail.split_whitespace().collect();
+    // tras "comm)": f[0]=state … utime = f[11], stime = f[12]
+    let u = f.get(11)?.parse::<u64>().ok()?;
+    let s = f.get(12)?.parse::<u64>().ok()?;
+    Some((u, s))
+}
+
+/// Número de hilos vivos del propio proceso (Modo Debug).
+#[cfg(windows)]
+pub fn process_threads() -> u32 {
+    #[repr(C)]
+    struct ThreadEntry32 {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_thread_id: u32,
+        th32_owner_pid: u32,
+        tp_base_pri: i32,
+        tp_delta_pri: i32,
+        tp_flags: u32,
+    }
+    extern "system" {
+        fn GetCurrentProcessId() -> u32;
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+        fn Thread32First(snap: isize, te: *mut ThreadEntry32) -> i32;
+        fn Thread32Next(snap: isize, te: *mut ThreadEntry32) -> i32;
+        fn CloseHandle(h: isize) -> i32;
+    }
+    const TH32CS_SNAPTHREAD: u32 = 4;
+    let mut n = 0u32;
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+        if snap != -1 {
+            let mut te = ThreadEntry32 {
+                dw_size: std::mem::size_of::<ThreadEntry32>() as u32,
+                cnt_usage: 0,
+                th32_thread_id: 0,
+                th32_owner_pid: 0,
+                tp_base_pri: 0,
+                tp_delta_pri: 0,
+                tp_flags: 0,
+            };
+            let mine = GetCurrentProcessId();
+            if Thread32First(snap, &mut te) != 0 {
+                loop {
+                    if te.th32_owner_pid == mine {
+                        n += 1;
+                    }
+                    if Thread32Next(snap, &mut te) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snap);
+        }
+    }
+    n
+}
+
+#[cfg(not(windows))]
+pub fn process_threads() -> u32 {
+    if let Ok(txt) = fs::read_to_string("/proc/self/status") {
+        for line in txt.lines() {
+            if let Some(rest) = line.strip_prefix("Threads:") {
+                return rest.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    0
 }
