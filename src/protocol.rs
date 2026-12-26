@@ -38,6 +38,8 @@ pub enum Hello {
     HostTransfer(EndpointId), // H1 <nuevo_host>
     FriendReq(String),       // F1 <nombre>: solicitud de amigo dentro de la llamada
     FriendAck(String),       // F2 <nombre>: solicitud de amigo aceptada
+    Probe,                   // P1: sonda «¿quién está?» (responder P2 y nada más)
+    ProbeAck,                // P2: respuesta a la sonda
     Unknown,
 }
 
@@ -295,6 +297,8 @@ pub fn parse_hello(b: &[u8]) -> Hello {
             "Q1" => Hello::Bye,
             "W3" => Hello::RoomLocked,
             "K1" => Hello::Kick,
+            "P1" => Hello::Probe,
+            "P2" => Hello::ProbeAck,
             _ => Hello::Unknown,
         }
     }
@@ -400,6 +404,8 @@ mod tests {
         );
         assert_eq!(parse_hello(b"F1 Maria"), Hello::FriendReq("Maria".into()));
         assert_eq!(parse_hello(b"F2 Lucas"), Hello::FriendAck("Lucas".into()));
+        assert_eq!(parse_hello(b"P1"), Hello::Probe);
+        assert_eq!(parse_hello(b"P2"), Hello::ProbeAck);
         assert_eq!(parse_hello(b"XX"), Hello::Unknown);
     }
 

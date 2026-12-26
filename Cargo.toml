@@ -1,6 +1,6 @@
 [package]
 name = "walkierust"
-version = "0.9.0-beta5"
+version = "0.10.0-beta6"
 edition = "2021"
 authors = ["Dragon56YT"]
 license-file = "LICENSE"

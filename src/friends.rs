@@ -6,8 +6,10 @@
 use crate::log;
 use iroh::{EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Friend {
@@ -45,6 +47,34 @@ pub struct RecentCall {
 }
 
 const MAX_RECENTS: usize = 6;
+
+/// Resultado de la sonda «¿quién está?» (Beta 6 QoL): SOLO en memoria,
+/// nunca se guarda a disco (ni IPs ni claves, solo conectado sí/no + rtt).
+#[derive(Clone)]
+pub struct ProbeInfo {
+    pub online: bool,
+    pub rtt_ms: u16,
+    pub at: u64, // epoch-seg de la última sonda
+}
+
+/// Mapa de sondas por id de amigo (texto), compartido entre lógica e interfaz.
+pub type Probes = Arc<Mutex<HashMap<String, ProbeInfo>>>;
+
+/// Preset de audio con nombre (Beta 6 QoL): un puñado de ajustes de audio
+/// con nombre propio, guardado en `amigos.json` junto al resto.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct NamedPreset {
+    pub name: String,
+    pub mic_mode: u8,
+    pub threshold: f32,
+    pub ns_level: u8,
+    pub ns_mix: f32,
+    pub aec: bool,
+    pub mic_gain: f32,
+    pub master_vol: f32,
+    pub sounds: f32,
+    pub auto_level: bool,
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct MicPreset {
@@ -132,6 +162,31 @@ pub struct Stored {
     pub ptt_toggle: bool, // PTT por pulsación: una pulsación abre, otra cierra
     #[serde(default)]
     pub recent: Vec<RecentCall>, // últimas llamadas (solo a quién y cuándo)
+    // Beta 6 QoL
+    #[serde(default)]
+    pub always_on_top: bool,   // ventana siempre encima (Win32 topmost)
+    #[serde(default)]
+    pub gaming_mode: bool,     // modo juego: encima + overlay + compacto + avisos fuera
+    #[serde(default)]
+    pub show_advanced: bool,   // ajustes: mostrar opciones avanzadas
+    #[serde(default)]
+    pub first_run_done: bool,  // guía de primera vez ya vista
+    #[serde(default)]
+    pub presets: Vec<NamedPreset>, // presets de audio con nombre
+    #[serde(default)]
+    pub ov_corner: u8,        // overlay: 0 sup-izq, 1 sup-der, 2 inf-izq, 3 inf-der
+    #[serde(default = "def_ov_alpha")]
+    pub ov_alpha: u8,         // 40..255
+    #[serde(default = "def_ov_scale")]
+    pub ov_scale: u8,         // 0 pequeño, 1 normal, 2 grande
+    #[serde(default)]
+    pub ov_monitor: u8,       // 0 primario, 1 secundario (si existe)
+    #[serde(default = "def_true")]
+    pub ov_show_ping: bool,
+    #[serde(default = "def_true")]
+    pub ov_show_names: bool,
+    #[serde(default)]
+    pub ov_autohide: bool,    // ocultar solo cuando nadie habla
 }
 
 fn def_chat_width() -> f32 {
@@ -156,6 +211,14 @@ fn def_sounds() -> f32 {
 
 fn def_ptt_tail() -> u16 {
     150
+}
+
+fn def_ov_alpha() -> u8 {
+    232
+}
+
+fn def_ov_scale() -> u8 {
+    1
 }
 
 impl Default for Stored {
@@ -197,6 +260,18 @@ impl Default for Stored {
             auto_level: true,
             ptt_toggle: false,
             recent: Vec::new(),
+            always_on_top: false,
+            gaming_mode: false,
+            show_advanced: false,
+            first_run_done: false,
+            presets: Vec::new(),
+            ov_corner: 0,
+            ov_alpha: 232,
+            ov_scale: 1,
+            ov_monitor: 0,
+            ov_show_ping: true,
+            ov_show_names: true,
+            ov_autohide: false,
         }
     }
 }
@@ -350,6 +425,33 @@ impl Store {
         });
     }
 
+    /// Edita un grupo guardado (Beta 6 QoL): nuevo nombre y nueva lista de
+    /// miembros (se ignoran ids que no sean amigos). Devuelve `false` si el
+    /// grupo no existe o el nuevo nombre choca con otro grupo.
+    pub fn edit_group(&mut self, old: &str, new_name: &str, members: Vec<String>) -> bool {
+        let Some(pos) = self.groups.iter().position(|g| g.name == old) else {
+            return false;
+        };
+        let clean: String = new_name.trim().chars().take(32).collect();
+        if clean.is_empty() {
+            return false;
+        }
+        if clean != old && self.groups.iter().any(|g| g.name == clean) {
+            return false;
+        }
+        // Solo ids que siguen siendo amigos
+        let valid: Vec<String> = members
+            .into_iter()
+            .filter(|m| self.friends.iter().any(|f| &f.id == m))
+            .collect();
+        if valid.is_empty() {
+            return false;
+        }
+        self.groups[pos].name = clean;
+        self.groups[pos].members = valid;
+        true
+    }
+
     pub fn name_for(&self, id: &EndpointId) -> String {
         let s = id.to_string();
         self.friends
@@ -363,6 +465,44 @@ impl Store {
         let s = id.to_string();
         self.friends.iter().find(|f| f.id == s)
     }
+}
+
+/// Secciones de Ajustes con sus palabras clave para el buscador (Beta 6 QoL).
+/// El índice es el orden de la pantalla de Ajustes.
+pub const SETTINGS_SECTIONS: [&str; 7] = [
+    "perfil dispositivos nombre visible micro salida tono actualizar",
+    "microfono filtros voz umbral ptt cola ruido aec eco ganancia volumen igualar prueba satura",
+    "atajos tecla pulsar hablar silenciar ensordecer alternativo",
+    "presets juego charla noche guardar borrar",
+    "overlay juego esquina opacidad tamano monitor auto-ocultar nombres ping",
+    "comportamiento bandeja suspender confirmar sonidos avisos ayuda archivo molestar",
+    "diagnostico copia informe exportar importar restablecer",
+];
+
+/// ¿Qué secciones de Ajustes encajan con la búsqueda? (minúsculas, sin acentos
+/// en las palabras clave). Una sección encaja si alguna palabra clave contiene
+/// la consulta o la consulta contiene a la palabra clave.
+pub fn settings_sections(query: &str) -> [bool; 7] {
+    let q: String = query
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || *c == ' ')
+        .collect::<String>()
+        .replace(['á', 'é', 'í', 'ó', 'ú'], "")
+        .replace('ñ', "n");
+    if q.is_empty() {
+        return [true; 7];
+    }
+    let mut out = [false; 7];
+    for (i, keys) in SETTINGS_SECTIONS.iter().enumerate() {
+        // normalizar keywords igual que la consulta
+        let norm: String = keys.replace(['á', 'é', 'í', 'ó', 'ú'], "").replace('ñ', "n");
+        if norm.split_whitespace().any(|k| k.contains(&q) || q.contains(k)) {
+            out[i] = true;
+        }
+    }
+    out
 }
 
 /// Identidad fija: la SecretKey de iroh se guarda una vez y no sale de ahí.
@@ -557,6 +697,87 @@ mod tests {
         assert!(!loaded.settings.auto_level);
         assert!(loaded.settings.ptt_toggle);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_group_renames_and_replaces_members() {
+        let id_a = SecretKey::generate().public().to_string();
+        let id_b = SecretKey::generate().public().to_string();
+        let id_c = SecretKey::generate().public().to_string();
+        let mut s = Store::default();
+        for (id, name) in [(id_a.clone(), "Ana"), (id_b.clone(), "Berta"), (id_c.clone(), "Clara")] {
+            s.friends.push(Friend { id, name: name.to_string(), volume: 1.0, muted: false, fav: false, last_seen: 0, selected: false });
+        }
+        s.groups.push(crate::friends::Group { name: "Equipo".into(), members: vec![id_a.clone(), id_b.clone()] });
+
+        // renombrar + cambiar miembros (id_c nuevo, y un id inventado se ignora)
+        assert!(s.edit_group("Equipo", "Pandilla", vec![id_a.clone(), id_c.clone(), "ESTE-NO-EXISTE".into()]));
+        let g = s.groups.iter().find(|g| g.name == "Pandilla").unwrap();
+        assert_eq!(g.members.len(), 2, "el id desconocido se ignora");
+        assert!(g.members.contains(&id_c));
+
+        // nombre que choca con otro grupo → rechazado
+        s.groups.push(crate::friends::Group { name: "Otro".into(), members: vec![id_a.clone()] });
+        assert!(!s.edit_group("Pandilla", "Otro", vec![id_a.clone()]));
+        // grupo inexistente o sin miembros válidos → rechazado
+        assert!(!s.edit_group("Nada", "X", vec![id_a.clone()]));
+        assert!(!s.edit_group("Pandilla", "Solo", Vec::new()));
+    }
+
+    #[test]
+    fn presets_save_load_and_delete() {
+        let dir = temp_dir("presets");
+        let mut s = Store::default();
+        s.settings.presets.push(NamedPreset {
+            name: "Nocturno".into(),
+            mic_mode: 1,
+            threshold: 0.3,
+            ns_level: 2,
+            ns_mix: 0.8,
+            aec: true,
+            mic_gain: 1.2,
+            master_vol: 0.6,
+            sounds: 0.3,
+            auto_level: true,
+        });
+        s.settings.first_run_done = true;
+        s.settings.ov_corner = 3;
+        s.settings.ov_alpha = 180;
+        s.settings.ov_scale = 2;
+        s.settings.ov_autohide = true;
+        s.save_to_dir(&dir).unwrap();
+        let (loaded, _) = Store::load_from_dir(&dir);
+        assert_eq!(loaded.settings.presets.len(), 1);
+        assert_eq!(loaded.settings.presets[0].name, "Nocturno");
+        assert_eq!(loaded.settings.presets[0].master_vol, 0.6);
+        assert!(loaded.settings.first_run_done);
+        assert_eq!(loaded.settings.ov_corner, 3);
+        assert_eq!(loaded.settings.ov_alpha, 180);
+        assert_eq!(loaded.settings.ov_scale, 2);
+        assert!(loaded.settings.ov_autohide);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_sections_search_matches() {
+        // sin consulta: todo visible
+        assert!(settings_sections("").iter().all(|v| *v));
+        assert!(settings_sections("   ").iter().all(|v| *v));
+        // "eco" → sección de micrófono/filtros
+        let r = settings_sections("eco");
+        assert!(r[1], "eco está en MICRÓFONO Y FILTROS");
+        assert!(!r[0] && !r[5]);
+        // "overlay" → su propia sección (y la de comportamiento no)
+        let r = settings_sections("overlay");
+        assert!(r[4]);
+        // "tecla" → atajos; "presets" → presets; "diagnostico" (sin tilde) → diagnóstico
+        assert!(settings_sections("tecla")[2]);
+        assert!(settings_sections("presets")[3]);
+        assert!(settings_sections("diagnostico")[6]);
+        // "no molestar" (con espacios y mayúsculas) → comportamiento
+        assert!(settings_sections("No molestar")[5]);
+        // palabreja que no existe → nada visible
+        assert!(settings_sections("zzzz").iter().all(|v| !*v));
     }
 
     #[test]

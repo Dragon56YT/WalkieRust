@@ -27,6 +27,8 @@ pub struct Peer {
     pub remote_rx_frames: u32,
     /// instante en que su `remote_rx_frames` avanzó por última vez
     pub remote_rx_at: Instant,
+    /// escucha SOLO a esta persona (Beta 6 QoL): el resto se agachan al 15 %
+    pub solo: bool,
 }
 
 /// Igualador de volumen por persona (Beta 5 QoL): estima en silencio el nivel

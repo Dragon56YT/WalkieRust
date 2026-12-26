@@ -2,7 +2,7 @@
 //! avisos claros y chat. La lógica no depende de la interfaz.
 
 use crate::audio::Ctl;
-use crate::friends::{downloads_dir, Friend, Store};
+use crate::friends::{downloads_dir, Friend, NamedPreset, ProbeInfo, Store};
 use crate::jitter::Jitter;
 use crate::log;
 use crate::msg::{Action, UiEvent};
@@ -27,6 +27,8 @@ const ROOM_REQ_TIMEOUT: Duration = Duration::from_secs(60); // peticiones de sal
 const HOST_GRACE: Duration = Duration::from_secs(30); // gracia si el anfitrión se cae
 const RECON_WINDOW: Duration = Duration::from_secs(30);
 const RECON_RETRY: Duration = Duration::from_secs(2);
+const WAITING_TIMEOUT: Duration = Duration::from_secs(30); // aviso de 2ª llamada en curso
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5); // sonda «¿quién está?»
 
 pub struct Ctx {
     pub net: Net,
@@ -35,6 +37,7 @@ pub struct Ctx {
     pub ui: StdSender<UiEvent>,
     pub peers: Peers,
     pub recon: Recon,
+    pub probes: crate::friends::Probes, // sonda «¿quién está?» (en memoria)
     pub store: Arc<Mutex<Store>>,
     pub ctl: Arc<Ctl>,
     pub snd: Arc<Snd>,
@@ -53,6 +56,10 @@ enum Phase {
 struct State {
     phase: Phase,
     ringing: Option<(EndpointId, Connection, Vec<EndpointId>, u64, Instant)>,
+    /// aviso de 2ª llamada mientras estás en otra (Beta 6 QoL)
+    waiting_in: Option<(EndpointId, Connection, Vec<EndpointId>, u64, Instant)>,
+    /// sondas «¿quién está?» en vuelo (Beta 6 QoL)
+    probe_pending: HashMap<EndpointId, Instant>,
     /// pendiente de respuesta: (conexión guardada, fin, 0 invitar / 1 unirse / 2 entrar a sala)
     pending: HashMap<EndpointId, (Option<(Connection, u64)>, Instant, u8)>,
     early: HashMap<EndpointId, (Connection, u64)>, // "J1" que llega antes de aceptar
@@ -232,6 +239,10 @@ async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
     if let Some((_, c, ..)) = st.ringing.take() {
         conns.push(c);
     }
+    if let Some((_, c, ..)) = st.waiting_in.take() {
+        conns.push(c);
+    }
+    st.probe_pending.clear();
     for (_, (c, _, _, _)) in st.room_reqs.drain() {
         conns.push(c);
     }
@@ -386,6 +397,7 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
                 rx_frames: 0,
                 remote_rx_frames: 0,
                 remote_rx_at: Instant::now(),
+                solo: false,
             },
         );
         return;
@@ -407,6 +419,7 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
             rx_frames: 0,
             remote_rx_frames: 0,
             remote_rx_at: Instant::now(),
+            solo: false,
         },
     );
     drop(peers);
@@ -458,6 +471,12 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
         close_conn(&c);
         ui(ctx, UiEvent::Incoming(false, String::new(), 0));
     }
+    if let Some((_, c, ..)) = st.waiting_in.take() {
+        close_conn(&c);
+        ui(ctx, UiEvent::WaitingIn(false, String::new()));
+    }
+    st.probe_pending.clear();
+    ui(ctx, UiEvent::Probing(false));
     st.allowed.clear();
     reset_room_state(ctx, st, true);
     ctx.recon.lock().unwrap().clear();
@@ -568,6 +587,8 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
     let mut st = State {
         phase: Phase::Idle,
         ringing: None,
+        waiting_in: None,
+        probe_pending: HashMap::new(),
         pending: HashMap::new(),
         early: HashMap::new(),
         allowed: HashSet::new(),
@@ -1322,6 +1343,7 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             ctx.ctl.overlay_enabled.store(on, Ordering::Relaxed);
             ctx.store.lock().unwrap().settings.overlay_enabled = on;
             st.dirty = true;
+            ui(ctx, UiEvent::OverlayOn(on)); // sincroniza el toggle en Ajustes (y bandeja)
             if !on {
                 crate::overlay::update(crate::overlay::OverlayState::default());
             }
@@ -1436,6 +1458,145 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             let _ = s.save();
         }
         Action::Shutdown => {}
+        // ---- Beta 6 QoL ----
+        Action::ToggleHold => {
+            let was = ctx.ctl.hold.fetch_xor(true, Ordering::Relaxed);
+            ctx.snd.deafen_cue(!was);
+            notify(
+                ctx,
+                if was {
+                    "De vuelta en la llamada."
+                } else {
+                    "Llamada EN ESPERA: no oyes ni transmites (conexión viva)."
+                },
+            );
+        }
+        Action::ToggleSolo(id) => {
+            let mut g = ctx.peers.lock().unwrap();
+            let target = g.get(&id).map(|p| !p.solo).unwrap_or(false);
+            for q in g.values_mut() {
+                q.solo = false;
+            }
+            if let Some(p) = g.get_mut(&id) {
+                p.solo = target;
+            }
+            drop(g);
+            if target {
+                notify(ctx, &format!("Escuchando SOLO a {} (los demás bajan).", name_for(ctx, &id)));
+            }
+        }
+        Action::AnswerWaiting => {
+            let Some((id, conn, members, tag, _)) = st.waiting_in.take() else {
+                return;
+            };
+            ui(ctx, UiEvent::WaitingIn(false, String::new()));
+            if st.phase != Phase::Idle {
+                end_call(ctx, st, "Cambiando a la nueva llamada…");
+            }
+            st.ringing = Some((id, conn, members, tag, Instant::now()));
+            st.phase = Phase::Ringing;
+            accept(ctx, st);
+        }
+        Action::RejectWaiting => {
+            if let Some((id, conn, ..)) = st.waiting_in.take() {
+                reply_and_close(conn, b"B1");
+                ui(ctx, UiEvent::WaitingIn(false, String::new()));
+                notify(ctx, &format!("Has rechazado a {}.", name_for(ctx, &id)));
+            }
+        }
+        Action::SetAlwaysOnTop(on) => {
+            ctx.store.lock().unwrap().settings.always_on_top = on;
+            st.dirty = true;
+            crate::ui::apply_topmost(on);
+            ui(ctx, UiEvent::TopmostOn(on));
+        }
+        Action::SetGamingMode(on) => {
+            ctx.store.lock().unwrap().settings.gaming_mode = on;
+            st.dirty = true;
+        }
+        Action::EditGroup(old, new, members) => {
+            let ok = {
+                let mut s = ctx.store.lock().unwrap();
+                let ok = s.edit_group(&old, &new, members);
+                if ok {
+                    let _ = s.save();
+                }
+                ok
+            };
+            ui(ctx, UiEvent::Groups);
+            notify(
+                ctx,
+                if ok {
+                    "Grupo guardado."
+                } else {
+                    "No pude guardar el grupo (¿nombre repetido o sin miembros?)."
+                },
+            );
+        }
+        Action::ProbePresence => probe_all(ctx, st),
+        Action::ApplyPreset(name) => apply_preset(ctx, st, &name),
+        Action::SavePreset(name) => {
+            let clean: String = name.trim().chars().take(24).collect();
+            if clean.is_empty() {
+                notify(ctx, "Ponle un nombre al preset.");
+                return;
+            }
+            let names = {
+                let mut s = ctx.store.lock().unwrap();
+                let p = NamedPreset {
+                    mic_mode: s.settings.mic_mode,
+                    threshold: s.settings.threshold,
+                    ns_level: s.settings.ns_level,
+                    ns_mix: s.settings.ns_mix,
+                    aec: s.settings.aec,
+                    mic_gain: s.settings.mic_gain,
+                    master_vol: s.settings.master_vol,
+                    sounds: s.settings.sounds,
+                    auto_level: s.settings.auto_level,
+                    name: clean.clone(),
+                };
+                s.settings.presets.retain(|p| p.name != clean);
+                s.settings.presets.push(p);
+                let _ = s.save();
+                s.settings.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+            };
+            ui(ctx, UiEvent::Presets(names));
+            notify(ctx, &format!("Preset «{clean}» guardado."));
+        }
+        Action::DeletePreset(name) => {
+            let names = {
+                let mut s = ctx.store.lock().unwrap();
+                s.settings.presets.retain(|p| p.name != name);
+                let _ = s.save();
+                s.settings.presets.iter().map(|p| p.name.clone()).collect::<Vec<_>>()
+            };
+            ui(ctx, UiEvent::Presets(names));
+            notify(ctx, &format!("Preset «{name}» borrado."));
+        }
+        Action::ResetCategory(cat) => reset_category(ctx, st, cat),
+        Action::SetOverlayCfg(corner, alpha, scale, monitor, ping, names, autohide) => {
+            {
+                let mut s = ctx.store.lock().unwrap();
+                s.settings.ov_corner = corner.min(3);
+                s.settings.ov_alpha = alpha.clamp(40, 255);
+                s.settings.ov_scale = scale.min(2);
+                s.settings.ov_monitor = monitor.min(1);
+                s.settings.ov_show_ping = ping;
+                s.settings.ov_show_names = names;
+                s.settings.ov_autohide = autohide;
+                let _ = s.save();
+            }
+            crate::overlay::set_cfg(crate::overlay::OverlayCfg::from_settings(
+                corner, alpha, scale, monitor, ping, names,
+            ));
+        }
+        Action::FinishWizard => {
+            ctx.store.lock().unwrap().settings.first_run_done = true;
+            st.dirty = true;
+        }
+        Action::RestartWizard => {
+            ui(ctx, UiEvent::WizardOpen);
+        }
     }
 }
 
@@ -1472,6 +1633,10 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
             }
         }
         NetEvent::DialedFail(id) => {
+            if st.probe_pending.contains_key(&id) {
+                probe_done(ctx, st, &id, false, 0);
+                return;
+            }
             let was_room_join = st.pending.get(&id).is_some_and(|(_, _, p)| *p == 2)
                 || st.room_awaiting.as_ref().is_some_and(|(h, ..)| *h == id);
             st.pending.remove(&id);
@@ -1522,6 +1687,19 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                         let count = st.ringing.as_ref().map(|(_, _, m, _, _)| m.len()).unwrap_or(0);
                         let who = name_for(ctx, &id);
                         ui(ctx, UiEvent::Incoming(true, who, count));
+                    }
+                } else if st.phase == Phase::Active || st.phase == Phase::Calling {
+                    // Beta 6 QoL: aviso de llamada en espera — alguien te llama
+                    // mientras estás en llamada; decides sin perder la actual.
+                    if members.len() > MAX_PEOPLE {
+                        reply_and_close(conn, b"B1");
+                    } else if st.waiting_in.is_none() {
+                        st.waiting_in = Some((id, conn, members, tag, Instant::now()));
+                        let who = name_for(ctx, &id);
+                        ui(ctx, UiEvent::WaitingIn(true, who.clone()));
+                        notify(ctx, &format!("{who} te llama mientras estás en llamada."));
+                    } else {
+                        reply_and_close(conn, b"B1");
                     }
                 } else {
                     reply_and_close(conn, b"B1");
@@ -1694,6 +1872,17 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                     notify(ctx, &format!("{name} aceptó tu solicitud de amigo."));
                 }
             }
+            Hello::Probe => {
+                // sonda «¿quién está?»: contestar P2 y cerrar (0 estado, 0 notificaciones)
+                reply_and_close(conn, b"P2");
+            }
+            Hello::ProbeAck => {
+                if let Some(t0) = st.probe_pending.get(&id) {
+                    let ms = t0.elapsed().as_millis().min(999) as u16;
+                    probe_done(ctx, st, &id, true, ms);
+                }
+                close_conn(&conn);
+            }
             _ => close_conn(&conn), // versión vieja y otros: se cierra
         },
         NetEvent::Reply(id, kind) => {
@@ -1800,6 +1989,11 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
         NetEvent::Closed(id, tag) => {
             let short: String = id.to_string().chars().take(8).collect();
             crate::diag::event(&format!("net_closed peer={short} tag={tag}")); // TEMP-TEST
+            // sonda «¿quién está?» cerrada sin P2 → no está conectado
+            if st.probe_pending.remove(&id).is_some() {
+                probe_done(ctx, st, &id, false, 0);
+                return;
+            }
             // ¿era el par activo?
             let was_peer = ctx.peers.lock().unwrap().get(&id).map(|p| p.tag == tag).unwrap_or(false);
             if was_peer {
@@ -1915,6 +2109,24 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
     for id in &lost {
         let who = name_for(ctx, id);
         notify(ctx, &format!("Se perdió la conexión con {who}."));
+    }
+    // Caducidad de la sonda «¿quién está?» (5 s sin respuesta = no conectado)
+    if !st.probe_pending.is_empty() {
+        let dead: Vec<EndpointId> = st
+            .probe_pending
+            .iter()
+            .filter(|(_, t0)| t0.elapsed() > PROBE_TIMEOUT)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in dead {
+            probe_done(ctx, st, &id, false, 0);
+        }
+    }
+    // Caducidad del aviso de 2ª llamada (30 s)
+    if let Some((id, conn, ..)) = st.waiting_in.take_if(|(_, _, _, _, started)| now.duration_since(*started) > WAITING_TIMEOUT) {
+        reply_and_close(conn, b"B1");
+        ui(ctx, UiEvent::WaitingIn(false, String::new()));
+        notify(ctx, &format!("Llamada perdida de {}.", name_for(ctx, &id)));
     }
     // Timbre que nadie coge
     if let Some((id, conn, _, _, started)) = &st.ringing {
@@ -2107,6 +2319,180 @@ fn import_backup(ctx: &Ctx) {
     }
 }
 
+// ---- Beta 6 QoL: sonda «¿quién está?», presets y restablecer por categorías ----
+
+/// Sonda «¿quién está?»: marca a TODOS los amigos y mide quién contesta P2.
+/// Manual, con tope de 5 s por persona: 0 sondeos periódicos en reposo.
+fn probe_all(ctx: &Ctx, st: &mut State) {
+    if st.phase == Phase::Ringing {
+        notify(ctx, "Contesta o rechaza la llamada que te llega.");
+        return;
+    }
+    let ids: Vec<EndpointId> = {
+        let s = ctx.store.lock().unwrap();
+        s.friends.iter().filter_map(|f| f.id.parse().ok()).collect()
+    };
+    if ids.is_empty() {
+        notify(ctx, "Añade primero amigos para sondear.");
+        return;
+    }
+    ui(ctx, UiEvent::Probing(true));
+    notify(ctx, "Sondando quién está…");
+    for id in ids {
+        st.probe_pending.insert(id, Instant::now());
+        net::Net::dial(&ctx.net, id, "P1".into(), my_name(ctx));
+    }
+}
+
+/// Anota el resultado de una sonda (conectado sí/no + rtt) y avisa al terminar.
+fn probe_done(ctx: &Ctx, st: &mut State, id: &EndpointId, online: bool, rtt_ms: u16) {
+    st.probe_pending.remove(id);
+    {
+        let mut p = ctx.probes.lock().unwrap();
+        p.insert(
+            id.to_string(),
+            ProbeInfo { online, rtt_ms, at: log::now_secs() },
+        );
+    }
+    if st.probe_pending.is_empty() {
+        ui(ctx, UiEvent::Probing(false));
+        let n = ctx.probes.lock().unwrap().values().filter(|i| i.online).count();
+        notify(ctx, &format!("Sonda terminada: {n} en línea."));
+    }
+    ui(ctx, UiEvent::Friends);
+}
+
+/// Presets incorporados (además de los que guarda el usuario).
+fn builtin_preset(name: &str) -> Option<NamedPreset> {
+    let p = |mic_mode, threshold, ns_level, ns_mix, aec, mic_gain, master_vol, sounds, auto_level| NamedPreset {
+        name: String::new(),
+        mic_mode,
+        threshold,
+        ns_level,
+        ns_mix,
+        aec,
+        mic_gain,
+        master_vol,
+        sounds,
+        auto_level,
+    };
+    match name {
+        // juego: PTT + ruido medio y nada más molesto
+        "Juego" => Some(p(2, 0.35, 2, 1.0, false, 1.0, 1.0, 0.6, true)),
+        // charla: por voz + eco (altavoces) + ruido suave
+        "Charla" => Some(p(1, 0.4, 1, 0.6, true, 1.0, 1.0, 0.8, true)),
+        // noche: todo más flojo y avisos casi mudos
+        "Noche" => Some(p(1, 0.3, 1, 0.7, false, 1.2, 0.6, 0.25, true)),
+        _ => None,
+    }
+}
+
+/// Aplica un preset (incorporado o propio) en caliente y refresca la interfaz.
+fn apply_preset(ctx: &Ctx, st: &mut State, name: &str) {
+    let Some(p) = builtin_preset(name).or_else(|| {
+        ctx.store.lock().unwrap().settings.presets.iter().find(|p| p.name == name).cloned()
+    }) else {
+        notify(ctx, "Ese preset no existe.");
+        return;
+    };
+    ctx.ctl.mode.store(p.mic_mode.min(2), Ordering::Relaxed);
+    set_f32(&ctx.ctl.threshold, p.threshold * p.threshold * 0.25);
+    ctx.ctl.ns_level.store(p.ns_level.min(3), Ordering::Relaxed);
+    set_f32(&ctx.ctl.ns_mix, p.ns_mix.clamp(0.0, 1.0));
+    ctx.ctl.aec.store(p.aec, Ordering::Relaxed);
+    set_f32(&ctx.ctl.mic_gain, p.mic_gain.clamp(0.0, 2.0));
+    set_f32(&ctx.ctl.master_vol, p.master_vol.clamp(0.0, 2.0));
+    set_f32(&ctx.ctl.sounds, p.sounds.clamp(0.0, 1.0));
+    ctx.ctl.auto_level.store(p.auto_level, Ordering::Relaxed);
+    {
+        let mut s = ctx.store.lock().unwrap();
+        s.settings.mic_mode = p.mic_mode.min(2);
+        s.settings.threshold = p.threshold;
+        s.settings.ns_level = p.ns_level.min(3);
+        s.settings.ns_mix = p.ns_mix.clamp(0.0, 1.0);
+        s.settings.aec = p.aec;
+        s.settings.mic_gain = p.mic_gain.clamp(0.0, 2.0);
+        s.settings.master_vol = p.master_vol.clamp(0.0, 2.0);
+        s.settings.sounds = p.sounds.clamp(0.0, 1.0);
+        s.settings.auto_level = p.auto_level;
+    }
+    st.dirty = true;
+    ui(ctx, UiEvent::SettingsReset);
+    notify(ctx, &format!("Preset «{name}» aplicado."));
+}
+
+/// Restablece SOLO una categoría: 0 = audio, 1 = atajos, 2 = comportamiento/overlay.
+fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
+    let def = crate::friends::Stored::default();
+    match cat {
+        0 => {
+            ctx.ctl.mode.store(def.mic_mode, Ordering::Relaxed);
+            set_f32(&ctx.ctl.threshold, def.threshold * def.threshold * 0.25);
+            ctx.ctl.ns_level.store(def.ns_level, Ordering::Relaxed);
+            set_f32(&ctx.ctl.ns_mix, def.ns_mix);
+            ctx.ctl.aec.store(def.aec, Ordering::Relaxed);
+            set_f32(&ctx.ctl.mic_gain, def.mic_gain);
+            set_f32(&ctx.ctl.master_vol, def.master_vol);
+            set_f32(&ctx.ctl.sounds, def.sounds);
+            ctx.ctl.auto_level.store(def.auto_level, Ordering::Relaxed);
+            ctx.ctl.ptt_tail_ms.store(def.ptt_tail_ms, Ordering::Relaxed);
+            let mut s = ctx.store.lock().unwrap();
+            s.settings.mic_mode = def.mic_mode;
+            s.settings.threshold = def.threshold;
+            s.settings.ns_level = def.ns_level;
+            s.settings.ns_mix = def.ns_mix;
+            s.settings.aec = def.aec;
+            s.settings.mic_gain = def.mic_gain;
+            s.settings.master_vol = def.master_vol;
+            s.settings.sounds = def.sounds;
+            s.settings.auto_level = def.auto_level;
+            s.settings.ptt_tail_ms = def.ptt_tail_ms;
+            notify(ctx, "Ajustes de audio restablecidos.");
+        }
+        1 => {
+            for i in 0..3usize {
+                let _ = ctx.hot.send(crate::hotkeys::HotCmd::Clear(i));
+            }
+            ctx.ctl.ptt.store(false, Ordering::Relaxed);
+            let mut s = ctx.store.lock().unwrap();
+            s.settings.ptt_key = String::new();
+            s.settings.mute_key = String::new();
+            s.settings.deafen_key = String::new();
+            s.settings.ptt_toggle = false;
+            notify(ctx, "Atajos borrados (captura de nuevo los que quieras).");
+        }
+        _ => {
+            ctx.ctl.overlay_enabled.store(def.overlay_enabled, Ordering::Relaxed);
+            ctx.ctl.prevent_sleep.store(def.prevent_sleep, Ordering::Relaxed);
+            ctx.ctl.join_leave_sounds.store(def.join_leave_sounds, Ordering::Relaxed);
+            ctx.ctl.mute_notes_in_call.store(def.mute_notes_in_call, Ordering::Relaxed);
+            {
+                let mut s = ctx.store.lock().unwrap();
+                s.settings.overlay_enabled = def.overlay_enabled;
+                s.settings.close_to_tray = def.close_to_tray;
+                s.settings.prevent_sleep = def.prevent_sleep;
+                s.settings.remember_mute = def.remember_mute;
+                s.settings.confirm_leave = def.confirm_leave;
+                s.settings.join_leave_sounds = def.join_leave_sounds;
+                s.settings.mute_notes_in_call = def.mute_notes_in_call;
+                s.settings.show_tooltips = def.show_tooltips;
+                s.settings.max_file_mb = def.max_file_mb;
+                s.settings.ov_corner = def.ov_corner;
+                s.settings.ov_alpha = def.ov_alpha;
+                s.settings.ov_scale = def.ov_scale;
+                s.settings.ov_monitor = def.ov_monitor;
+                s.settings.ov_show_ping = def.ov_show_ping;
+                s.settings.ov_show_names = def.ov_show_names;
+                s.settings.ov_autohide = def.ov_autohide;
+            }
+            crate::overlay::update(crate::overlay::OverlayState::default());
+            notify(ctx, "Comportamiento y overlay restablecidos.");
+        }
+    }
+    st.dirty = true;
+    ui(ctx, UiEvent::SettingsReset);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2148,7 +2534,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, idb, "B");
@@ -2173,6 +2560,7 @@ mod tests {
                 ui: a.6,
                 peers: a.2.clone(),
                 recon: a.3.clone(),
+                probes: a.11.clone(),
                 store: a.1,
                 ctl: a.4.clone(),
                 snd: a.5,
@@ -2186,6 +2574,7 @@ mod tests {
                 ui: b.6,
                 peers: b.2.clone(),
                 recon: b.3.clone(),
+                probes: b.11.clone(),
                 store: b.1,
                 ctl: b.4.clone(),
                 snd: b.5,
@@ -2323,7 +2712,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, idb, "B");
@@ -2338,6 +2728,7 @@ mod tests {
                 ui: a.6,
                 peers: a.2.clone(),
                 recon: a.3.clone(),
+                probes: a.11.clone(),
                 store: a.1,
                 ctl: a.4.clone(),
                 snd: a.5,
@@ -2351,6 +2742,7 @@ mod tests {
                 ui: b.6,
                 peers: b.2.clone(),
                 recon: b.3.clone(),
+                probes: b.11.clone(),
                 store: b.1,
                 ctl: b.4.clone(),
                 snd: b.5,
@@ -2426,7 +2818,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, vec![(idb, "B", true), (idc, "C", false)]);
@@ -2440,17 +2833,17 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_c, net_rx: rx_c, action_rx: c.9, ui: c.6,
                 peers: c.2.clone(), recon: c.3.clone(), store: c.1,
-                ctl: c.4.clone(), snd: c.5, hot: c.10, shutdown_done: None,
+                ctl: c.4.clone(), snd: c.5, probes: c.11.clone(), hot: c.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2562,7 +2955,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, Some((idb, "B")));
@@ -2576,12 +2970,12 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2655,7 +3049,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, idb, "B", false);
@@ -2666,12 +3061,12 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2722,7 +3117,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, "HostA");
@@ -2736,17 +3132,17 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_c, net_rx: rx_c, action_rx: c.9, ui: c.6,
                 peers: c.2.clone(), recon: c.3.clone(), store: c.1,
-                ctl: c.4.clone(), snd: c.5, hot: c.10, shutdown_done: None,
+                ctl: c.4.clone(), snd: c.5, probes: c.11.clone(), hot: c.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2877,7 +3273,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, "Dragon");
@@ -2891,12 +3288,12 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6,
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6,
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -2991,7 +3388,8 @@ mod tests {
                 let (ui_tx, ui_rx) = std::sync::mpsc::channel();
                 let (act_tx, act_rx) = unbounded_channel();
                 let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
-                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx)
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx, probes)
             };
 
             let a = make_node(ka, idb, "B");
@@ -3002,12 +3400,12 @@ mod tests {
             tokio::spawn(run(Ctx {
                 net: net_a, net_rx: rx_a, action_rx: a.9, ui: a.6.clone(),
                 peers: a.2.clone(), recon: a.3.clone(), store: a.1,
-                ctl: a.4.clone(), snd: a.5, hot: a.10, shutdown_done: None,
+                ctl: a.4.clone(), snd: a.5, probes: a.11.clone(), hot: a.10, shutdown_done: None,
             }));
             tokio::spawn(run(Ctx {
                 net: net_b, net_rx: rx_b, action_rx: b.9, ui: b.6.clone(),
                 peers: b.2.clone(), recon: b.3.clone(), store: b.1,
-                ctl: b.4.clone(), snd: b.5, hot: b.10, shutdown_done: None,
+                ctl: b.4.clone(), snd: b.5, probes: b.11.clone(), hot: b.10, shutdown_done: None,
             }));
 
             tokio::time::sleep(Duration::from_secs(2)).await;

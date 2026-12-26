@@ -534,6 +534,7 @@ mod tests {
                     rx_frames: 0,
                     remote_rx_frames: 0,
                     remote_rx_at: Instant::now(),
+                    solo: false,
                 },
             );
             p2.lock().unwrap().insert(
@@ -552,6 +553,7 @@ mod tests {
                     rx_frames: 0,
                     remote_rx_frames: 0,
                     remote_rx_at: Instant::now(),
+                    solo: false,
                 },
             );
 

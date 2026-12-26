@@ -83,6 +83,22 @@ pub enum Action {
     SetPttToggle(bool),      // PTT por pulsación (una abre, otra cierra)
     ToggleFriendFav(String), // marcar/desmarcar favorito por nombre
     SaveWindowState(u32, u32, i32, i32), // recordar tamaño y posición de la ventana
+    // Beta 6 QoL: llamada, grupos, presencia, ajustes y guía
+    ToggleHold,                          // llamada en espera (micro y oído pausados)
+    ToggleSolo(EndpointId),              // escuchar SOLO a esa persona (volumen temporal)
+    AnswerWaiting,                       // colgar la actual y contestar la entrante
+    RejectWaiting,                       // rechazar la entrante que llegó en llamada
+    SetAlwaysOnTop(bool),                // ventana siempre encima
+    SetGamingMode(bool),                 // modo juego (encima + overlay + compacto)
+    EditGroup(String, String, Vec<String>), // grupo: nombre viejo, nuevo, miembros
+    ProbePresence,                       // sonda «¿quién está?» a todos los amigos
+    ApplyPreset(String),                 // aplicar preset por nombre (built-in o propio)
+    SavePreset(String),                  // guardar ajustes actuales como preset con nombre
+    DeletePreset(String),                // borrar preset propio por nombre
+    ResetCategory(u8),                    // restablecer SOLO una categoría de ajustes
+    SetOverlayCfg(u8, u8, u8, u8, bool, bool, bool), // overlay: esquina, alpha, escala, monitor, ping, nombres, auto-ocultar
+    FinishWizard,                         // guía de primera vez: marcar vista
+    RestartWizard,                        // repetir la guía de primera vez
 }
 
 /// Eventos que la lógica/envío envían a la interfaz.
@@ -132,4 +148,11 @@ pub enum UiEvent {
     SettingsReset,
     Screen(i32), // 0 amigos, 1 llamada, 2 ajustes
     Recents,     // recargar la lista de últimas llamadas
+    // Beta 6 QoL
+    WaitingIn(bool, String), // aviso de llamada entrante mientras estás en llamada
+    OverlayOn(bool),         // overlay activado/desactivado desde fuera (bandeja)
+    TopmostOn(bool),         // siempre encima activado desde fuera (bandeja)
+    Probing(bool),           // sonda «¿quién está?» en marcha / terminada
+    Presets(Vec<String>),    // recargar la lista de presets con nombre
+    WizardOpen,              // abrir la guía de primera vez
 }

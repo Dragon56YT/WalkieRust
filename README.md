@@ -22,9 +22,16 @@ WalkieRust nace porque las apps de voz habituales consumen demasiada RAM y añad
 ## Lo que hace
 
 - Llamadas 1:1 y salas con código corto (`walkie://…`), malla P2P con amigos o invitados.
-- **Volver a la última llamada con un clic** (chips de últimas llamadas) y llamada directa a un contacto o grupo guardado.
+- **Volver a la última llamada con un clic** (chips de últimas llamadas) y llamada directa a un contacto o grupo guardado (**editable**: renombrar y cambiar miembros).
 - **Igualar volúmenes entre personas** de forma suave y automática: cada voz se acerca al mismo nivel **sin amplificar el ruido de fondo** (desactivable).
-- **Ves quién está en llamada** (chips «EN LLAMADA»), cuándo hablaste con cada amigo y tus favoritos fijados arriba.
+- **Ves quién está en llamada** (chips «EN LLAMADA»), cuándo hablaste con cada amigo, tus favoritos fijados arriba y **sonda «¿quién está?»** para ver quién tiene la app abierta (con su latencia) antes de llamar.
+- **Clic derecho en cada amigo**: llamar, copiar su código, renombrar, favorito o eliminar; doble clic = llamar.
+- **Llamada en espera** (pausa micro y oído sin colgar) y **aviso de segunda llamada** mientras estás en otra: contestar, rechazar o seguir.
+- **Escucha SOLO a una persona** (el resto baja solo) y **volumen por rueda del ratón** sobre su fila.
+- **Cambiar micro o auriculares en mitad de la llamada** sin salir (botón AUDIO).
+- **Modo juego** (siempre encima + overlay + compacto + avisos fuera) y **presets de audio** (Juego/Charla/Noche + los tuyos guardados).
+- **Overlay configurable:** esquina, opacidad, tamaño, monitor y auto-ocultar; **bandeja con icono dinámico** y contestar/rechazar desde el menú del icono.
+- **Guía de primera vez** (nombre → micro → tu código) y **buscador de ajustes** por palabras.
 - Chat con imágenes y archivos P2P (BLAKE3, prioridad de red por debajo de la voz).
 - Supresión de ruido, cancelación de eco, ganancia por micro, umbral de voz o **PTT por mantener o por pulsación**, con atajos que **no roban teclas al juego** y liberación de seguridad si se pierde la tecla.
 - Overlay sobre el juego, bandeja del sistema (~1 MB), modo compacto, ventana y tamaño recordados, y copias de seguridad de tu cuenta.

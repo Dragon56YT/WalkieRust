@@ -68,6 +68,8 @@ fn main() {
 
     let peers: Peers = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let recon: Recon = Arc::new(Mutex::new(std::collections::HashMap::new()));
+    // Sonda «¿quién está?» (Beta 6 QoL): resultados solo en memoria.
+    let probes: crate::friends::Probes = Arc::new(Mutex::new(std::collections::HashMap::new()));
     let snd = sounds::Snd::shared();
     let engine = Engine::new(peers.clone(), snd.clone(), voice_tx, errs_tx);
 
@@ -113,6 +115,7 @@ fn main() {
     {
         let peers = peers.clone();
         let recon = recon.clone();
+        let probes = probes.clone();
         let store = store.clone();
         let ctl = engine.ctl.clone();
         let snd = snd.clone();
@@ -137,6 +140,7 @@ fn main() {
                                     ui: ui_tx.clone(),
                                     peers,
                                     recon,
+                                    probes,
                                     store,
                                     ctl,
                                     snd,
@@ -182,7 +186,7 @@ fn main() {
 
     overlay::start();
 
-    ui::run(store, peers, recon, engine, act_tx, ui_rx, errs_rx);
+    ui::run(store, peers, recon, probes, engine, act_tx, ui_rx, errs_rx);
     // Cierre limpio: pedir a la lógica que mande Q1 y esperar hasta 450 ms.
     let _ = act_tx_shutdown.send(msg::Action::Shutdown);
     let _ = shutdown_rx.recv_timeout(std::time::Duration::from_millis(450));

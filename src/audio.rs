@@ -56,6 +56,7 @@ pub struct Ctl {
     pub ptt: AtomicBool,
     pub ptt_by_key: AtomicBool, // el PTT lo abrió el atajo físico (no el botón en pantalla)
     pub auto_level: AtomicBool, // Beta 5 QoL: igualar volúmenes entre personas (suave)
+    pub hold: AtomicBool,       // Beta 6 QoL: llamada en espera (ni oyes ni transmites, sin colgar)
     pub test: AtomicBool,
     pub in_call: AtomicBool,
     pub ringing: AtomicBool,
@@ -100,6 +101,7 @@ impl Ctl {
             ptt: AtomicBool::new(false),
             ptt_by_key: AtomicBool::new(false),
             auto_level: AtomicBool::new(true),
+            hold: AtomicBool::new(false),
             test: AtomicBool::new(false),
             in_call: AtomicBool::new(false),
             ringing: AtomicBool::new(false),
@@ -283,6 +285,11 @@ impl Engine {
 
     pub fn mute_cue(&self, muted: bool) {
         self.snd.mute_cue(muted);
+    }
+
+    /// Tono de ensordecer para la bandeja (Beta 6 QoL).
+    pub fn deafen_cue(&self, deafened: bool) {
+        self.snd.deafen_cue(deafened);
     }
 
     pub fn current_input(&self) -> Option<String> {
@@ -1053,7 +1060,7 @@ fn sender(
             ptt_hold -= CHUNK as i64;
         }
 
-        let sending = gate && !ctl.mic_muted.load(Ordering::Relaxed);
+        let sending = gate && !ctl.mic_muted.load(Ordering::Relaxed) && !ctl.hold.load(Ordering::Relaxed);
         if sending {
             let enc = encoder.get_or_insert_with(|| {
                 let mut e = OpusEncoder::new(RATE as i32, 1, Application::Voip)
@@ -1131,6 +1138,8 @@ fn mixer(
             let master = get_f32(&ctl.master_vol).clamp(0.0, 2.0);
             let auto_level = ctl.auto_level.load(Ordering::Relaxed);
             let mut g = peers.lock().unwrap();
+            // Beta 6 QoL: si alguien está en modo SOLO, el resto se agacha al 15 %.
+            let solo_any = g.values().any(|p| p.solo);
             for p in g.values_mut() {
                 // Primero se vacía el jitter y se mide el RMS crudo (con
                 // puerta de voz), luego se aplica volumen + igualación.
@@ -1143,7 +1152,7 @@ fn mixer(
                 }
                 let raw_rms = (acc_raw / CHUNK as f32).sqrt();
                 let g_eq = p.leveler.feed(raw_rms, auto_level);
-                let v = if p.muted { 0.0 } else { p.volume * master };
+                let v = mix_gain(p.volume, p.muted, p.solo, solo_any, master);
                 let mut acc = 0.0f32;
                 for (m, r) in mix.iter_mut().zip(raw.iter()) {
                     let s = r * v * g_eq;
@@ -1154,7 +1163,7 @@ fn mixer(
             }
         }
 
-        if ctl.deafened.load(Ordering::Relaxed) {
+        if ctl.deafened.load(Ordering::Relaxed) || ctl.hold.load(Ordering::Relaxed) {
             mix.fill(0.0);
         }
 
@@ -1170,9 +1179,37 @@ fn mixer(
     }
 }
 
+/// Ganancia efectiva por persona en la mezcla (Beta 6 QoL, función pura para
+/// poder testearla): volumen propio × maestro; silenciado = 0; y si hay alguien
+/// en modo SOLO, quien no es el elegido se agacha al 15 % (volumen temporal).
+#[inline]
+fn mix_gain(volume: f32, muted: bool, solo: bool, solo_any: bool, master: f32) -> f32 {
+    if muted {
+        return 0.0;
+    }
+    let duck = if solo_any && !solo { 0.15 } else { 1.0 };
+    (volume * master * duck).clamp(0.0, 4.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mix_gain_solo_ducks_the_rest_but_never_the_chosen_one() {
+        // sin SOLO: cada uno a su volumen × maestro
+        assert_eq!(mix_gain(1.0, false, false, false, 1.0), 1.0);
+        assert_eq!(mix_gain(1.5, false, false, false, 1.0), 1.5);
+        // silenciado siempre 0
+        assert_eq!(mix_gain(2.0, true, false, true, 1.0), 0.0);
+        // con un SOLO activo: el elegido se oye normal, el resto al 15 %
+        assert_eq!(mix_gain(1.0, false, true, true, 1.0), 1.0);
+        assert!((mix_gain(1.0, false, false, true, 1.0) - 0.15).abs() < 1e-6);
+        // maestro respeta el agachado
+        assert!((mix_gain(1.0, false, false, true, 0.5) - 0.075).abs() < 1e-6);
+        // sin nadie en SOLO no se agacha nada
+        assert_eq!(mix_gain(1.0, false, false, false, 1.0), 1.0);
+    }
 
     #[test]
     fn sonora_aec3_processes_48k_10ms_frame() {
