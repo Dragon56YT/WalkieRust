@@ -10,7 +10,7 @@ use crate::state::{get_f32, Peers, Recon};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,15 +22,30 @@ fn lock() -> &'static Mutex<()> {
     DIAG_LOCK.get_or_init(|| Mutex::new(()))
 }
 
-static DIAG_ENABLED: OnceLock<bool> = OnceLock::new();
+static DIAG_ENABLED: AtomicBool = AtomicBool::new(false);
+static DIAG_ENV_CHECKED: AtomicBool = AtomicBool::new(false);
+
+fn init_from_env_once() {
+    if !DIAG_ENV_CHECKED.swap(true, Ordering::AcqRel) {
+        let on = std::env::var("WALKIERUST_DEBUG")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        if on {
+            DIAG_ENABLED.store(true, Ordering::Relaxed);
+        }
+    }
+}
 
 #[inline]
 pub fn enabled() -> bool {
-    *DIAG_ENABLED.get_or_init(|| {
-        std::env::var("WALKIERUST_DEBUG")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
-    })
+    init_from_env_once();
+    DIAG_ENABLED.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn set_enabled(on: bool) {
+    DIAG_ENV_CHECKED.store(true, Ordering::Release);
+    DIAG_ENABLED.store(on, Ordering::Relaxed);
 }
 
 pub fn diag_path() -> PathBuf {

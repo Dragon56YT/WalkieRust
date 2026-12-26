@@ -110,8 +110,7 @@ pub fn run(
             ui.set_compact_mode(true);
         }
         // Guía de primera vez (Beta 6 QoL): solo si nunca la vio y no tiene nada.
-        want_wizard =
-            !s.settings.first_run_done && s.friends.is_empty() && s.settings.my_name.is_empty();
+        want_wizard = !s.settings.first_run_done && s.settings.my_name.is_empty();
         crate::overlay::set_cfg(crate::overlay::OverlayCfg::from_settings(
             s.settings.ov_corner,
             s.settings.ov_alpha,
@@ -1018,6 +1017,7 @@ pub fn run(
             let mut did_startup_trim = false;
             let mut test_quiet_ticks: u32 = 0;
             let mut last_tray_kind: u8 = 255;
+            let mut last_audio = (false, false, false);
             let mut last_speak: Instant = Instant::now();
             let mut pushed_ov_cfg: Option<crate::overlay::OverlayCfg> = None;
             let boot_at = Instant::now();
@@ -1066,11 +1066,20 @@ pub fn run(
                 // Beta 5 QoL: renovar «visto hace X» y chips EN LLAMADA cada ~36 s
                 // (0 sondeo de red: solo datos locales que ya están en memoria).
                 let refresh_due = tick % 120 == 0;
+                let audio = audio_state(&ctl);
+                let audio_changed = audio != last_audio;
+                last_audio = audio;
 
                 // En reposo (sin llamada ni prueba de micro), refresco mucho más espaciado.
-                if !need_fast && errs.is_empty() && notes_empty && !check_devs && !refresh_due {
+                if !need_fast
+                    && !audio_changed
+                    && errs.is_empty()
+                    && notes_empty
+                    && !check_devs
+                    && !refresh_due
+                {
                     tick = tick.wrapping_add(1);
-                    std::thread::sleep(Duration::from_millis(300));
+                    sleep_until_audio_change(&ctl, audio, 300);
                     continue;
                 }
 
@@ -1139,8 +1148,7 @@ pub fn run(
                 }
                 let level = if need_fast { ctl.mic_level() } else { 0.0 };
                 let peak = if test { get_f32(&ctl.mic_peak) } else { 0.0 };
-                let muted = ctl.mic_muted.load(Ordering::Relaxed);
-                let deaf = ctl.deafened.load(Ordering::Relaxed);
+                let ctl_ui = ctl.clone();
                 let ptt = ctl.ptt.load(Ordering::Relaxed);
                 let thr = get_f32(&ctl.threshold);
                 let mic_hint: String = if test {
@@ -1184,6 +1192,8 @@ pub fn run(
                         refresh_recents(&ui, &store_r);
                     }
                     ui.set_mic_level(level.min(1.0));
+                    // Se lee al pintar, no antes: así nunca se repinta un estado ya viejo.
+                    let (muted, deaf, test) = audio_state(&ctl_ui);
                     ui.set_mic_muted(muted);
                     ui.set_deafened(deaf);
                     ui.set_ptt_active(ptt);
@@ -1210,13 +1220,31 @@ pub fn run(
                         refresh_devices_if_changed(&ui, &engine, &dev_cache);
                     }
                 });
-                std::thread::sleep(Duration::from_millis(if need_fast { 120 } else { 250 }));
+                sleep_until_audio_change(&ctl, audio, if need_fast { 120 } else { 250 });
             }
         })
         .unwrap();
 
     if let Err(e) = ui.run() {
         crate::log::error(&format!("interfaz: {e:#}"));
+    }
+}
+
+/// (micro silenciado, ensordecido, prueba de micro)
+fn audio_state(ctl: &crate::audio::Ctl) -> (bool, bool, bool) {
+    (
+        ctl.mic_muted.load(Ordering::Relaxed),
+        ctl.deafened.load(Ordering::Relaxed),
+        ctl.test.load(Ordering::Relaxed),
+    )
+}
+
+/// Duerme hasta `max_ms`, pero despierta en ~15 ms si cambia el estado de audio
+/// (da igual si fue un botón, un atajo o la bandeja).
+fn sleep_until_audio_change(ctl: &crate::audio::Ctl, seen: (bool, bool, bool), max_ms: u64) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(max_ms) && audio_state(ctl) == seen {
+        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -1329,6 +1357,9 @@ fn apply(
             locked,
             code,
         } => {
+            if active && is_host && !ui.get_room_active() {
+                ui.set_room_info_open(true);
+            }
             ui.set_room_active(active);
             ui.set_room_is_host(is_host);
             ui.set_room_locked(locked);
@@ -1742,8 +1773,7 @@ fn is_window_minimized() -> bool {
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     #[inline]
     fn is_tool_window(hwnd: isize) -> bool {
-        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }
-        &WS_EX_TOOLWINDOW != 0
+        (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) != 0
     }
     static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
     let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);

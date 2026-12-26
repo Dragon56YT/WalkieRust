@@ -5,13 +5,16 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod audio;
+mod audio_sidetone;
 mod call;
+mod debug_metrics;
 mod deeplink; // Beta 5 QoL: enlace walkie:// y instancia única
 mod diag; // TEMP-TEST: eliminar tras terminar las pruebas entre sobremesa y portátil
 mod friends;
 mod hotkeys;
 mod jitter;
 mod log;
+mod media_contract;
 mod msg;
 mod net;
 mod overlay;
