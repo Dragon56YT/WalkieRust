@@ -1742,8 +1742,7 @@ fn is_window_minimized() -> bool {
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     #[inline]
     fn is_tool_window(hwnd: isize) -> bool {
-        unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) }
-        &WS_EX_TOOLWINDOW != 0
+        (unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } & WS_EX_TOOLWINDOW) != 0
     }
     static CACHED_HWND: AtomicIsize = AtomicIsize::new(0);
     let mut hwnd = CACHED_HWND.load(Ordering::Relaxed);
