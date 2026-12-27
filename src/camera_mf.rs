@@ -177,8 +177,7 @@ unsafe fn to_rgb(sample: &IMFSample, w: u32, h: u32) -> anyhow::Result<Vec<u8>> 
     Ok(rgb)
 }
 
-/// Abre la cámara en su propio hilo. Devuelve el error de apertura (ocupada,
-/// permiso denegado…) en vez de fallar en silencio.
+/// Abre y lee la cámara en su propio hilo.
 pub fn start(
     id: String,
     max_w: u32,
@@ -187,31 +186,33 @@ pub fn start(
     tx: SyncSender<CapFrame>,
     ctl: Arc<CapCtl>,
 ) -> anyhow::Result<()> {
-    let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
-    let worker_ctl = ctl.clone();
+    // No se espera a que abra: tarda segundos y bloquearía el hilo de la
+    // llamada. Si falla, `tx` se cierra y la sesión queda como terminada.
     std::thread::Builder::new()
         .name("cam-mf".into())
         .stack_size(384 * 1024)
         .spawn(move || unsafe {
             let (source, reader, w, h) = match init().and_then(|api| open(api, &id)) {
-                Ok(x) => {
-                    let _ = ready_tx.send(Ok(()));
-                    x
-                }
+                Ok(x) => x,
                 Err(e) => {
-                    let _ = ready_tx.send(Err(format!("{e:#}")));
+                    crate::log::error(&format!("cámara: {e:#}"));
                     return;
                 }
             };
             let t0 = Instant::now();
             let mut next = t0;
-            while !worker_ctl.stopped() {
+            while !ctl.stopped() {
                 let mut flags = 0u32;
                 let mut sample: Option<IMFSample> = None;
                 if let Err(e) =
                     reader.ReadSample(STREAM, 0, None, Some(&mut flags), None, Some(&mut sample))
                 {
                     crate::log::error(&format!("cámara: lectura fallida: {e}"));
+                    break;
+                }
+                // error o fin de flujo (cámara desenchufada): terminar
+                let fatal = MF_SOURCE_READERF_ERROR.0 | MF_SOURCE_READERF_ENDOFSTREAM.0;
+                if flags & fatal as u32 != 0 {
                     break;
                 }
                 let Some(sample) = sample else {
@@ -235,11 +236,5 @@ pub fn start(
             }
             let _ = source.Shutdown(); // apaga el LED ya
         })?;
-    ready_rx
-        .recv_timeout(Duration::from_secs(8))
-        .map_err(|_| {
-            ctl.stop();
-            anyhow::anyhow!("la cámara no responde")
-        })?
-        .map_err(|e| anyhow::anyhow!(e))
+    Ok(())
 }

@@ -53,6 +53,13 @@ impl DeskCtl {
     }
 }
 
+impl DeskCtl {
+    /// Parado, pedido o porque el dispositivo de audio desapareció.
+    pub fn ended(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+}
+
 impl Drop for DeskCtl {
     fn drop(&mut self) {
         self.stop();
@@ -117,6 +124,7 @@ fn encode_loop(
                     send_all(&peers, encode_desk_end(seq.wrapping_sub(1)).to_vec());
                 }
                 STATS.active.store(false, Ordering::Relaxed);
+                stop.store(true, Ordering::Relaxed);
                 return;
             }
         };

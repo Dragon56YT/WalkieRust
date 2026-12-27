@@ -364,6 +364,11 @@ pub struct ShareCtl {
 }
 
 impl ShareCtl {
+    /// Parada, pedida o porque la captura murió sola.
+    pub fn ended(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
+    }
+
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         if self.lane == Lane::Screen {
@@ -449,7 +454,11 @@ fn send_loop(
     let mut sent_n: u64 = 0;
     while !stop.load(Ordering::Relaxed) {
         let Some(mut frame) = cap.recv_timeout(Duration::from_millis(500)) else {
-            continue; // sesión muerta o pausa: reintenta hasta stop
+            if cap.ended() {
+                stop.store(true, Ordering::Relaxed);
+                break;
+            }
+            continue; // pausa: reintenta hasta stop
         };
         // menos latencia: si el envío va por detrás, solo sale el más nuevo
         while let Some(newer) = cap.try_recv() {

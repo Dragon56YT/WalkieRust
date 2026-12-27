@@ -212,7 +212,12 @@ pub fn rollback_if_broken() {
     }
     let _ = std::fs::write(exe.with_extension("bad"), version);
     let _ = std::fs::remove_file(&trial);
-    if std::process::Command::new(&exe).spawn().is_ok() {
+    // `--actualizado`: espera a que este proceso suelte la instancia única.
+    if std::process::Command::new(&exe)
+        .arg("--actualizado")
+        .spawn()
+        .is_ok()
+    {
         std::process::exit(0);
     }
 }

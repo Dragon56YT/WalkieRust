@@ -2627,6 +2627,33 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
 
 fn handle_tick(ctx: &Ctx, st: &mut State) {
     let now = Instant::now();
+    // Captura que murió sola: apagar el botón y avisar.
+    let mut lost = false;
+    if st.share_screen.as_ref().is_some_and(|c| c.ended()) {
+        st.share_screen = None;
+        crate::capture::set_exclude_self(false);
+        notify(
+            ctx,
+            "Se ha dejado de compartir la pantalla: la captura se cerró.",
+        );
+        lost = true;
+    }
+    if st.share_camera.as_ref().is_some_and(|c| c.ended()) {
+        st.share_camera = None;
+        notify(
+            ctx,
+            "La cámara se ha apagado: no se pudo abrir o se desconectó.",
+        );
+        lost = true;
+    }
+    if st.share_desk.as_ref().is_some_and(|c| c.ended()) {
+        st.share_desk = None;
+        notify(ctx, "Se ha dejado de compartir el audio del escritorio.");
+        lost = true;
+    }
+    if lost {
+        push_share_state(ctx, st);
+    }
     // Tiempo límite de lo saliente
     let expired: Vec<EndpointId> = st
         .pending

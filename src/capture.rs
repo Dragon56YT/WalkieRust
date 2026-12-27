@@ -110,7 +110,22 @@ pub struct CapSession {
 impl CapSession {
     /// Frame siguiente (bloqueo corto; `None` si la sesión acabó).
     pub fn recv_timeout(&self, to: Duration) -> Option<CapFrame> {
-        self.rx.recv_timeout(to).ok()
+        use std::sync::mpsc::RecvTimeoutError::Disconnected;
+        match self.rx.recv_timeout(to) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                // El hilo de captura murió (ventana cerrada, cámara fuera):
+                // marcarlo, o el envío giraría sin pausa gastando un núcleo.
+                if e == Disconnected {
+                    self.ctl.stop();
+                }
+                None
+            }
+        }
+    }
+    /// La sesión ya no dará más frames.
+    pub fn ended(&self) -> bool {
+        self.ctl.stopped()
     }
     /// Frame ya en cola, sin esperar (para quedarse solo con el más nuevo).
     pub fn try_recv(&self) -> Option<CapFrame> {
@@ -735,6 +750,17 @@ mod platform {
                     if ctl.stopped() {
                         return;
                     }
+                    // Ventana compartida ya cerrada: terminar (la UI avisa).
+                    if let Some(hwnd) = hwnd_src {
+                        #[link(name = "user32")]
+                        extern "system" {
+                            #[link_name = "IsWindow"]
+                            fn is_window(hwnd: isize) -> i32;
+                        }
+                        if unsafe { is_window(hwnd as isize) } == 0 {
+                            return;
+                        }
+                    }
                     // DC fuente: de la ventana concreta o del escritorio
                     let (src, ox, oy) = match hwnd_src {
                         Some(hwnd) => (unsafe { GetDC(hwnd) }, 0, 0),
@@ -913,5 +939,17 @@ mod tests {
             "tras stop el contador no debe avanzar: el hilo está muerto"
         );
         drop(s);
+    }
+
+    #[test]
+    fn captura_muerta_se_marca_como_terminada() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<CapFrame>(1);
+        let s = CapSession {
+            rx,
+            ctl: CapCtl::new(),
+        };
+        drop(tx);
+        assert!(s.recv_timeout(Duration::from_millis(10)).is_none());
+        assert!(s.ended());
     }
 }

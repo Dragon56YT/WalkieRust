@@ -39,7 +39,6 @@ use std::sync::{Arc, Mutex};
 
 fn main() {
     log::init();
-    update::rollback_if_broken();
 
     // Beta 5 QoL: enlace rápido walkie:// (abrir invitaciones con 1 clic) e
     // instancia única (evitar abrir la app dos veces por accidente).
@@ -49,9 +48,15 @@ fn main() {
     if args.iter().any(|a| a == "--actualizado") {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    if deep_link.is_none() && !deeplink::single_instance() {
+    // Solo la primera instancia cuenta arranques, actualiza y confirma: las
+    // aperturas extra (doble clic, enlaces) no deben provocar una vuelta atrás.
+    let primary = deeplink::single_instance();
+    if deep_link.is_none() && !primary {
         // ya estaba abierta: su ventana vuelve al frente y nosotros salimos.
         std::process::exit(0);
+    }
+    if primary {
+        update::rollback_if_broken();
     }
     deeplink::register_protocol();
 
@@ -253,7 +258,9 @@ fn main() {
     }
 
     overlay::start();
-    update::start();
+    if primary {
+        update::start();
+    }
 
     ui::run(store, peers, recon, probes, engine, act_tx, ui_rx, errs_rx);
     // Cierre limpio: pedir a la lógica que mande Q1 y esperar hasta 450 ms.
@@ -261,7 +268,7 @@ fn main() {
     let _ = shutdown_rx.recv_timeout(std::time::Duration::from_millis(450));
     log::info("WalkieRust cerrado");
     // Cierre normal: la versión actual funciona (no tocar si acaba de instalarse otra).
-    if !update::relaunch_if_installed() {
+    if !update::relaunch_if_installed() && primary {
         update::confirm_on_exit();
     }
     std::process::exit(0);

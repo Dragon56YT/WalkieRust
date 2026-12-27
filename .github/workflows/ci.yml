@@ -35,7 +35,16 @@ jobs:
       # Los E2E usan la red real de iroh; --test-threads=2 es el ajuste
       # verificado (PROGRESO.md). En CI deben pasar: bloquean la compilación.
       - name: Ejecutar pruebas automáticas
-        run: cargo test --locked -- --test-threads=2
+        shell: pwsh
+        # Si algo falla, el nombre y el motivo salen como anotación de la run.
+        run: |
+          cargo test --locked -- --test-threads=2 2>&1 | Tee-Object test.log
+          if ($LASTEXITCODE -ne 0) {
+            Select-String -Path test.log -Pattern 'panicked at|^error' -Context 0,1 |
+              Select-Object -First 9 |
+              ForEach-Object { "::error::$($_.Line) $($_.Context.PostContext)" }
+            exit 1
+          }
 
       - name: Compilar versión release
         run: cargo build --release --locked
@@ -56,3 +65,32 @@ jobs:
         with:
           name: WalkieRust-${{ env.EXE_VER }}-ci
           path: ${{ env.EXE_PATH }}
+
+  # Trabajo aparte: mide aunque las pruebas fallen. Son cifras de una máquina
+  # virtual sin GPU: sirven para comparar versiones, no como cifra de tu PC.
+  medir:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked
+      - name: Medir arranque, RAM y CPU en reposo
+        shell: pwsh
+        run: |
+          $exe = "target/release/WalkieRust.exe"
+          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $p = Start-Process $exe -PassThru
+          while (-not $p.HasExited -and $p.MainWindowHandle -eq 0 -and $sw.ElapsedMilliseconds -lt 15000) {
+            Start-Sleep -Milliseconds 10; $p.Refresh()
+          }
+          $ventana = if ($p.MainWindowHandle -ne 0) { "$($sw.ElapsedMilliseconds) ms" } else { "no detectada" }
+          Start-Sleep 20; $p.Refresh()
+          if ($p.HasExited) { "::error::La app se cerró sola (código $($p.ExitCode))"; exit 1 }
+          $c0 = $p.TotalProcessorTime.TotalMilliseconds
+          Start-Sleep 10; $p.Refresh()
+          $cpu = [math]::Round($p.TotalProcessorTime.TotalMilliseconds - $c0)
+          $ws = [math]::Round($p.WorkingSet64 / 1MB, 1)
+          $priv = [math]::Round($p.PrivateMemorySize64 / 1MB, 1)
+          "::notice title=Mediciones::exe $mb MB | ventana $ventana | RAM $ws MB (privada $priv MB) | hilos $($p.Threads.Count) | CPU en 10 s: $cpu ms"
+          Stop-Process -Id $p.Id -Force
