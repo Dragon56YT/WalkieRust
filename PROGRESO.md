@@ -245,13 +245,13 @@
 - [ ] Publicación del repositorio
 - [ ] Releases públicas
 
-### Beta 0.14 — Secure Auto Update
-- [ ] Comprobación de versiones
-- [ ] Descarga automática
-- [ ] Verificación criptográfica
-- [ ] Instalación segura
-- [ ] Recuperación ante fallos
-- [ ] Conservación de la versión anterior
+### Beta 0.14 — Secure Auto Update ✅ (adelantada; pendiente de probar en un PC real)
+- [x] Comprobación de versiones
+- [x] Descarga automática
+- [x] Verificación criptográfica
+- [x] Instalación segura
+- [x] Recuperación ante fallos
+- [x] Conservación de la versión anterior
 
 ### Beta 0.14.1 → 0.14.x — Final Stabilization
 - [ ] Corrección de bugs
@@ -322,3 +322,5 @@
 
 - 26/12/2026 · Claude · RAM y fluidez (sin probar en Windows real): logo de cabecera 64 px en vez de 1024 px (memoria privada en Linux/Xvfb, compilación debug: ~15,6 → ~11,3 MB), dispositivos de audio enumerados fuera del hilo de la interfaz, botones reflejados en ~15 ms, oculta en bandeja = reposo, overlay y avisos activos al minimizar en llamada, dibujo optimizado a velocidad. Pruebas de red ahora solo en red local (sin repetidores). Retirados `rust.yml` y `build.yml`.
 - 27/12/2026 · Claude · Pulido (visto en Linux/Xvfb, sin probar en Windows): botones sin «…», barra de llamada en dos filas, ventana mínima 980 px, «Llamar selección» solo con marcados, avisos de audio en castellano, marcha atrás del auto-update, borrados 7 módulos huérfanos (audio_sidetone, camera, debug_metrics, desktop_audio, media_contract, media_runtime, video_codec).
+- 27/12/2026 · Claude · `0.12.3-beta1`, refinado (capturas en Linux con datos de ejemplo, sin probar en Windows): EN AIRE centrado, chat sin huecos y con salto al último, «Mudo» resaltado solo al silenciar, columnas de participantes alineadas, vídeo centrado, inicial en llamada entrante, aviso de actualización sin tapar la cabecera; enlaces walkie:// con la app abierta ya no lanzan otra copia; salas fallidas fuera de recientes; decodificador H.264 se rehace tras error; CI anota el final del registro; borrados (de nuevo) módulos huérfanos y flujos sobrantes.
+- 27/12/2026 · Claude · **Beta 0.14 hecha (adelantada, sin probar en Windows real):** actualizaciones firmadas con Ed25519 (secreto `UPDATE_KEY`, asset `.exe.sig`), versión anterior conservada como `.old`, release manual de un clic con versión automática; `ci` pasa a manual.

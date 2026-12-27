@@ -456,6 +456,9 @@ fn decode_loop(peers: Peers) {
             }
             Err(_) => {
                 STATS.dec_failed.fetch_add(1, Ordering::Relaxed);
+                // Un decodificador roto se rehace con el siguiente frame clave.
+                #[cfg(windows)]
+                lanes.remove(&job.key);
             }
         }
         // FPS de recepción medidos en ventanas de 5 s (como la emisión)

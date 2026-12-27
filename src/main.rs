@@ -41,6 +41,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 fn main() {
+    // Modo del flujo de release: firmar el ejecutable y salir.
+    let cli: Vec<String> = std::env::args().collect();
+    if let [_, flag, path, version] = cli.as_slice() {
+        if flag == "--firmar" {
+            let result = update::sign_file(path, version);
+            std::process::exit(if result.is_ok() { 0 } else { 1 });
+        }
+    }
     log::init();
 
     // Beta 5 QoL: enlace rápido walkie:// (abrir invitaciones con 1 clic) e
@@ -54,12 +62,17 @@ fn main() {
     // Solo la primera instancia cuenta arranques, actualiza y confirma: las
     // aperturas extra (doble clic, enlaces) no deben provocar una vuelta atrás.
     let primary = deeplink::single_instance();
-    if deep_link.is_none() && !primary {
+    if !primary {
+        if let Some(link) = &deep_link {
+            deeplink::hand_over(link);
+        }
         // ya estaba abierta: su ventana vuelve al frente y nosotros salimos.
         std::process::exit(0);
     }
     if primary {
         update::rollback_if_broken();
+        // Un enlace viejo sin recoger no debe abrirse ahora.
+        let _ = deeplink::take_handed_over();
     }
     deeplink::register_protocol();
 
@@ -177,6 +190,22 @@ fn main() {
     if let Some(ticket) = deep_link {
         let _ = ui_tx.send(UiEvent::Status("Abriendo invitación…".into()));
         let _ = act_tx.send(msg::Action::JoinRoom(ticket));
+    }
+
+    // Enlaces pulsados con la app ya abierta.
+    {
+        let act_tx = act_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("enlaces".into())
+            .stack_size(128 * 1024)
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                if let Some(link) = deeplink::take_handed_over() {
+                    if act_tx.send(msg::Action::JoinRoom(link)).is_err() {
+                        break;
+                    }
+                }
+            });
     }
 
     // Atajos pasivos en Windows (no consumen ni roban la tecla al juego)

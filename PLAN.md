@@ -141,7 +141,7 @@ Sin funcionalidades nuevas y sin cambio de versión. CERRADA por Alejandro (26/1
 - Revisión de licencias (Slint, iroh, Opus, `sonora`…) · limpieza del repositorio.
 - Publicación del repositorio · releases públicas.
 
-**Beta 0.14 — Secure Auto Update**
+**Beta 0.14 — Secure Auto Update** ✅ *(hecha por adelantado, 27/12/2026)*
 - Comprobación de versiones · descarga automática.
 - Verificación criptográfica · instalación segura.
 - Recuperación ante fallos · conservación de la versión anterior.

@@ -911,6 +911,7 @@ export component MainWindow inherits Window {
     in-out property <string> update-version: "";
     callback apply-update();
     in property <string> incoming-name: "";
+    in property <string> incoming-initial: "";
     in property <int> incoming-count: 1;
     in property <string> call-status: "";
     in property <string> duration: "";
@@ -1221,11 +1222,12 @@ export component MainWindow inherits Window {
                         animate background { duration: 120ms; }
                         HorizontalLayout {
                             padding-left: 10px; padding-right: 10px; spacing: 7px; alignment: center;
-                            Led { d: 8px; width: 8px; height: 8px; c-on: Theme.bad; lit: !root.mic-muted && !root.hold-on; }
+                            VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.bad; lit: !root.mic-muted && !root.hold-on; } }
                             Text {
                                 text: root.mic-muted ? "MUTE" : (root.hold-on ? "ESPERA" : "EN AIRE");
                                 color: root.mic-muted ? Theme.muted : Theme.bad;
                                 font-size: 10px; font-weight: 800; font-family: "Consolas"; letter-spacing: 1.5px;
+                                vertical-alignment: center;
                             }
                         }
                     }
@@ -1312,7 +1314,7 @@ export component MainWindow inherits Window {
                                 Btn {
                                     small: true; horizontal-stretch: 1;
                                     text: root.mic-muted ? "MIC OFF" : "MIC";
-                                    danger: root.mic-muted; active: !root.mic-muted;
+                                    danger: root.mic-muted; ghost: !root.mic-muted;
                                     clicked => { root.toggle-mute(); }
                                 }
                                 Btn {
@@ -1355,7 +1357,7 @@ export component MainWindow inherits Window {
                                 Text { text: root.n-parts + " personas · " + root.duration; color: Theme.dim; font-size: 10px; font-family: "Consolas"; }
                             }
                             Rectangle { horizontal-stretch: 1; }
-                            VC { Btn { small: true; text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; active: !root.mic-muted; clicked => { root.toggle-mute(); } } }
+                            VC { Btn { small: true; text: root.mic-muted ? "MIC OFF" : "MIC ON"; danger: root.mic-muted; ghost: !root.mic-muted; clicked => { root.toggle-mute(); } } }
                             VC { Btn { small: true; text: root.deafened ? "SORDO" : "OÍR"; danger: root.deafened; ghost: !root.deafened; clicked => { root.toggle-deafen(); } } }
                             VC { Btn { small: true; text: "EXPANDIR"; ghost: true; clicked => { root.compact-mode = false; } } }
                             VC { Btn { small: true; text: "COLGAR"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } } }
@@ -1712,6 +1714,7 @@ export component MainWindow inherits Window {
                         }
 
                         if root.room-active && root.room-info-open: Rectangle {
+                            vertical-stretch: 0;
                             border-radius: 12px; background: Theme.panel-2;
                             border-width: 1px; border-color: Theme.line;
                             VerticalLayout {
@@ -1761,6 +1764,7 @@ export component MainWindow inherits Window {
                             vf := Flickable {
                                 x: 0; y: 0; width: 100%; height: 100%;
                                 HorizontalLayout {
+                                    alignment: center;
                                     height: parent.height;
                                     padding: 8px; spacing: 8px;
                                     for t[i] in root.video-tiles: Rectangle {
@@ -1899,6 +1903,14 @@ export component MainWindow inherits Window {
                                                     vertical-alignment: center; horizontal-stretch: 1;
                                                     overflow: TextOverflow.elide;
                                                 }
+                                                // Beta 0.11 · fase 4: su cámara en el aire → mostrar/ocultar su mosaico
+                                                if p.cam: Btn {
+                                                    small: true; min-width: 56px;
+                                                    text: p.cam-hidden ? "Cam ✕" : "Cam ✓";
+                                                    active: !p.cam-hidden;
+                                                    ghost: p.cam-hidden;
+                                                    clicked => { root.toggle-peer-cam(p.key); }
+                                                }
                                                 // escucha SOLO a esta persona (volumen temporal, Beta 6)
                                                 Btn {
                                                     small: true; min-width: 46px;
@@ -1907,14 +1919,6 @@ export component MainWindow inherits Window {
                                                     active: p.solo;
                                                     ghost: !p.solo;
                                                     clicked => { root.toggle-solo(p.key); }
-                                                }
-                                                // Beta 0.11 · fase 4: su cámara en el aire → mostrar/ocultar su mosaico
-                                                if p.cam: Btn {
-                                                    small: true; min-width: 56px;
-                                                    text: p.cam-hidden ? "Cam ✕" : "Cam ✓";
-                                                    active: !p.cam-hidden;
-                                                    ghost: p.cam-hidden;
-                                                    clicked => { root.toggle-peer-cam(p.key); }
                                                 }
                                             }
                                             // línea 2: fader de volumen + acciones (zona de acciones de ancho fijo:
@@ -1941,10 +1945,11 @@ export component MainWindow inherits Window {
                                                         small: true; min-width: 64px;
                                                         enabled: !p.reconnecting;
                                                         text: p.muted ? "Oírle" : "Mudo";
-                                                        ghost: p.muted; active: !p.muted;
+                                                        ghost: !p.muted; active: p.muted;
                                                         clicked => { root.toggle-friend-mute(p.key); }
                                                     }
                                                     if !p.is-friend: IconBtn { text: "+"; tint: Theme.accent; width: 24px; height: 24px; clicked => { root.send-friend-req(p.key); } }
+                                                    if p.is-friend: Rectangle { width: 24px; }
                                                     if root.room-is-host: Btn { small: true; min-width: 56px; text: "Host"; ghost: true; clicked => { root.transfer-host(p.key); } }
                                                     if root.room-is-host: IconBtn { text: "×"; tint: Theme.bad; width: 24px; height: 24px; clicked => { root.kick-peer(p.key); } }
                                                 }
@@ -2007,8 +2012,10 @@ export component MainWindow inherits Window {
                             }
                             chat-sv := ScrollView {
                                 vertical-stretch: 1;
+                                changed viewport-height => { self.viewport-y = min(0px, self.visible-height - self.viewport-height); }
                                 VerticalLayout {
                                     width: chat-sv.width - 14px;
+                                    alignment: start;
                                     spacing: 7px;
                                     for m in root.chat: Rectangle {
                                         border-radius: 10px;
@@ -2080,7 +2087,7 @@ export component MainWindow inherits Window {
                                     VC { Btn {
                                         small: true;
                                         text: root.mic-muted ? "MIC OFF" : "MIC ON";
-                                        danger: root.mic-muted; active: !root.mic-muted;
+                                        danger: root.mic-muted; ghost: !root.mic-muted;
                                         clicked => { root.toggle-mute(); }
                                     } }
                                     VC { Btn {
@@ -2471,20 +2478,19 @@ export component MainWindow inherits Window {
             VerticalLayout {
                 padding: 24px; spacing: 10px; alignment: center;
                 Text { text: "LLAMADA ENTRANTE"; color: Theme.accent; font-size: 10px; font-weight: 800; font-family: "Consolas"; letter-spacing: 2px; horizontal-alignment: center; }
-                Rectangle {
+                HorizontalLayout { alignment: center; Rectangle {
                     width: 64px; height: 64px; border-radius: 14px;
                     background: Theme.panel-3; border-width: 1px; border-color: Theme.live;
                     Led { x: parent.width - 15px; y: 3px; d: 8px; width: 14px; height: 14px; c-on: Theme.live; halo: true; lit: true; }
                     Text {
-                        x: 6px; width: parent.width - 12px; height: 100%;
-                        text: root.incoming-name;
-                        color: Theme.text; font-size: 13px; font-weight: 800;
+                        width: 100%; height: 100%;
+                        text: root.incoming-initial;
+                        color: Theme.text; font-size: 26px; font-weight: 800;
                         horizontal-alignment: center; vertical-alignment: center;
-                        overflow: TextOverflow.elide;
                     }
-                }
+                } }
                 Text { text: root.incoming-name; color: Theme.text; font-size: 22px; font-weight: 800; horizontal-alignment: center; overflow: TextOverflow.elide; }
-                Text { text: root.incoming-count + " personas · E2E"; color: Theme.dim; font-size: 11px; horizontal-alignment: center; }
+                Text { text: (root.incoming-count == 1 ? "1 persona" : root.incoming-count + " personas") + " · E2E"; color: Theme.dim; font-size: 11px; horizontal-alignment: center; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 10px; alignment: center;
@@ -2821,7 +2827,7 @@ export component MainWindow inherits Window {
     // Aviso de actualización (no interrumpe: el usuario decide).
     if root.update-version != "": Rectangle {
         x: (parent.width - self.width) / 2;
-        y: 10px;
+        y: 68px;
         width: 460px;
         height: 48px;
         background: #2a241d;

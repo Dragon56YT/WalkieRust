@@ -1608,6 +1608,13 @@ fn apply(
         }
         UiEvent::Incoming(show, name, count) => {
             ui.set_incoming(show);
+            ui.set_incoming_initial(
+                name.chars()
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default()
+                    .into(),
+            );
             ui.set_incoming_name(name.into());
             ui.set_incoming_count(count as i32);
             if show {

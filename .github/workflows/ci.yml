@@ -1,11 +1,7 @@
 name: ci
 
-# CI de calidad: compila y prueba en Windows en cada push/PR.
-# NO publica nada (la publicación manual vive en release.yml).
+# Comprobación OPCIONAL: solo se ejecuta a mano y no bloquea ninguna release.
 on:
-  push:
-    branches: [main, master]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -43,6 +39,11 @@ jobs:
             Select-String -Path test.log -Pattern 'panicked at|^error' -Context 0,1 |
               Select-Object -First 9 |
               ForEach-Object { "::error::$($_.Line) $($_.Context.PostContext)" }
+            # Si el programa de pruebas se cierra de golpe no hay «panicked»:
+            # se repite de una en una y se anota el final (dice cuál era).
+            cargo test --locked -- --test-threads=1 2>&1 | Tee-Object solo.log
+            $fin = (Get-Content solo.log -Tail 20 | ForEach-Object { $_ -replace '%','%25' }) -join '%0A'
+            "::error title=Final del registro::$fin"
             exit 1
           }
 

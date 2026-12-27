@@ -10,7 +10,7 @@ const API: &str = "https://api.github.com/repos/Dragon56YT/WalkieRust/releases?p
 pub struct Release {
     pub version: String,
     url: String,
-    sha256: String,
+    sig_url: String,
 }
 
 /// `(mayor, menor, parche, es_estable, nombre_pre, número_pre)`.
@@ -28,7 +28,7 @@ fn parse_version(v: &str) -> Option<Ver> {
     Some((a, b, c, pre.is_empty(), pre[..cut].to_string(), num))
 }
 
-/// La release más nueva que `current` con un `.exe` y su huella SHA-256.
+/// La release más nueva que `current` con un `.exe` y su firma `.exe.sig`.
 fn pick(json: &str, current: &str, bad: Option<&str>) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(json).ok()?;
     let mut best: Option<(Ver, Release)> = None;
@@ -48,17 +48,21 @@ fn pick(json: &str, current: &str, bad: Option<&str>) -> Option<Release> {
             continue;
         }
         let found = r["assets"].as_array().and_then(|a| {
+            let url_of = |wanted: &str| {
+                a.iter()
+                    .find(|x| x["name"].as_str() == Some(wanted))
+                    .and_then(|x| x["browser_download_url"].as_str())
+                    .map(str::to_string)
+            };
             a.iter().find_map(|x| {
                 let name = x["name"].as_str()?;
                 if !name.starts_with("WalkieRust") || !name.ends_with(".exe") {
                     return None;
                 }
-                let url = x["browser_download_url"].as_str()?;
-                let sha = x["digest"].as_str()?.strip_prefix("sha256:")?;
                 Some(Release {
                     version: tag.trim_start_matches('v').to_string(),
-                    url: url.to_string(),
-                    sha256: sha.to_ascii_lowercase(),
+                    url: url_of(name)?,
+                    sig_url: url_of(&format!("{name}.sig"))?,
                 })
             })
         });
@@ -109,13 +113,63 @@ fn check() -> Option<Release> {
     )
 }
 
-/// Descarga junto al `.exe` y verifica la huella. Devuelve el archivo listo.
+/// Clave pública de las releases. La privada es el secreto `UPDATE_KEY` de
+/// GitHub: sin ella no se puede fabricar una actualización que la app acepte.
+const PUBLIC_KEY: &str = "ea818b878535f34611082c20d4905113768a929740822250b12a0ef01a3a1cfb";
+
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let text = text.trim();
+    if text.len() != N * 2 || !text.is_ascii() {
+        return None;
+    }
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+
+/// Lo que se firma: versión y contenido, para que no valga una firma antigua.
+fn signed_message(version: &str, exe: &[u8]) -> String {
+    format!("WalkieRust {version}\n{}", blake3::hash(exe).to_hex())
+}
+
+fn verify(public: &str, version: &str, exe: &[u8], signature: &str) -> bool {
+    let (Some(key), Some(sig)) = (unhex::<32>(public), unhex::<64>(signature)) else {
+        return false;
+    };
+    let Ok(key) = iroh::PublicKey::from_bytes(&key) else {
+        return false;
+    };
+    let message = signed_message(version, exe);
+    key.verify(message.as_bytes(), &iroh::Signature::from_bytes(&sig))
+        .is_ok()
+}
+
+/// `WalkieRust.exe --firmar <exe> <versión>`: lo usa el flujo de release.
+pub fn sign_file(path: &str, version: &str) -> Result<(), String> {
+    let secret = std::env::var("UPDATE_KEY").map_err(|_| "falta UPDATE_KEY")?;
+    let secret = unhex::<32>(&secret).ok_or("UPDATE_KEY no tiene 64 caracteres hex")?;
+    let key = iroh::SecretKey::from_bytes(&secret);
+    let exe = std::fs::read(path).map_err(|e| e.to_string())?;
+    let sig: String = key
+        .sign(signed_message(version, &exe).as_bytes())
+        .to_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if !verify(PUBLIC_KEY, version, &exe, &sig) {
+        return Err("UPDATE_KEY no corresponde a la clave pública de la app".into());
+    }
+    std::fs::write(format!("{path}.sig"), sig).map_err(|e| e.to_string())
+}
+
+/// Descarga junto al `.exe` y verifica la firma. Devuelve el archivo listo.
 fn download(rel: &Release) -> Option<PathBuf> {
     let new = std::env::current_exe().ok()?.with_extension("new");
     let path = new.to_str()?;
-    system_tool(
-        "curl.exe",
-        &[
+    let fetch = |extra: &[&str], url: &str| {
+        let mut args = vec![
             "-fsSL",
             "--proto",
             "=https",
@@ -125,17 +179,16 @@ fn download(rel: &Release) -> Option<PathBuf> {
             "5",
             "--max-time",
             "180",
-            "-o",
-            path,
-            &rel.url,
-        ],
-    )?;
-    let out = system_tool("certutil.exe", &["-hashfile", path, "SHA256"])?;
-    let ok = out
-        .lines()
-        .any(|l| l.replace(' ', "").trim().eq_ignore_ascii_case(&rel.sha256));
-    if !ok {
-        crate::log::error("actualización: la huella SHA-256 no coincide");
+        ];
+        args.extend_from_slice(extra);
+        args.push(url);
+        system_tool("curl.exe", &args)
+    };
+    let signature = fetch(&[], &rel.sig_url)?;
+    fetch(&["-o", path], &rel.url)?;
+    let exe = std::fs::read(&new).ok()?;
+    if !verify(PUBLIC_KEY, &rel.version, &exe, &signature) {
+        crate::log::error("actualización: la firma no es válida");
         let _ = std::fs::remove_file(&new);
         return None;
     }
@@ -180,7 +233,6 @@ fn search() -> bool {
 fn confirm() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(exe.with_extension("trial"));
-        let _ = std::fs::remove_file(exe.with_extension("old"));
     }
 }
 
@@ -275,23 +327,47 @@ mod tests {
     }
 
     #[test]
-    fn elige_la_mas_nueva_con_huella() {
-        let rel = |tag: &str, digest: &str| {
+    fn elige_la_mas_nueva_firmada() {
+        let rel = |tag: &str, signed: bool| {
+            let asset = |name: String| {
+                format!(r#"{{"name":"{name}","browser_download_url":"https://x/{name}"}}"#)
+            };
+            let exe = format!("WalkieRust-{tag}.exe");
+            let mut assets = vec![asset(exe.clone())];
+            if signed {
+                assets.push(asset(format!("{exe}.sig")));
+            }
             format!(
-                r#"{{"tag_name":"{tag}","draft":false,"assets":[{{"name":"WalkieRust-{tag}.exe","browser_download_url":"https://x/{tag}","digest":{digest}}}]}}"#
+                r#"{{"tag_name":"{tag}","draft":false,"assets":[{}]}}"#,
+                assets.join(",")
             )
         };
         let json = format!(
             "[{},{},{}]",
-            rel("v0.9.0", "\"sha256:aa\""),
-            rel("v0.13.0", "\"sha256:BB\""),
-            rel("v0.14.0", "null")
+            rel("v0.9.0", true),
+            rel("v0.13.0", true),
+            rel("v0.14.0", false)
         );
         let r = pick(&json, "0.12.0-beta1", None).unwrap();
-        assert_eq!((r.version.as_str(), r.sha256.as_str()), ("0.13.0", "bb"));
+        assert_eq!(r.version, "0.13.0");
+        assert!(r.sig_url.ends_with(".exe.sig"));
         assert!(pick(&json, "0.13.0", None).is_none());
         // Una versión que ya falló no se vuelve a instalar.
         let r = pick(&json, "0.8.0", Some("0.13.0")).unwrap();
         assert_eq!(r.version, "0.9.0");
+    }
+
+    #[test]
+    fn solo_acepta_firmas_validas() {
+        let key = iroh::SecretKey::generate();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let public = hex(key.public().as_bytes());
+        let sig = hex(&key
+            .sign(signed_message("1.0.0", b"exe").as_bytes())
+            .to_bytes());
+        assert!(verify(&public, "1.0.0", b"exe", &sig));
+        assert!(!verify(&public, "1.0.0", b"otro", &sig));
+        assert!(!verify(&public, "1.0.1", b"exe", &sig));
+        assert!(!verify(PUBLIC_KEY, "1.0.0", b"exe", &sig));
     }
 }

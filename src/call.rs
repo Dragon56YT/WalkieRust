@@ -541,7 +541,9 @@ fn insert_peer(ctx: &Ctx, id: EndpointId, conn: Connection, tag: u64) {
 fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
     // Volver a la última llamada con un clic (Beta 5): apuntar a quién se
     // llamó (presentes + invitados), sin guardar nada más.
-    {
+    // Una sala en la que no se llegó a entrar no cuenta como «última llamada».
+    let never_joined = st.phase != Phase::Active && st.room_host.is_some_and(|h| h != ctx.net.me);
+    if !never_joined {
         let mut ids: Vec<String> = ctx
             .peers
             .lock()

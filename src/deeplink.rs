@@ -173,6 +173,23 @@ pub fn single_instance() -> bool {
     true
 }
 
+fn mailbox() -> std::path::PathBuf {
+    crate::friends::data_dir().join("enlace.txt")
+}
+
+/// Una segunda apertura con enlace se lo deja a la app que ya está abierta.
+pub fn hand_over(url: &str) {
+    let _ = std::fs::write(mailbox(), url);
+}
+
+/// Recoge (y borra) el enlace pendiente, si es un `walkie://` válido.
+pub fn take_handed_over() -> Option<String> {
+    let path = mailbox();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    parse_walkie_url(&[String::new(), text.trim().to_string()])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
