@@ -1194,6 +1194,7 @@ pub fn run(
                     if in_call {
                         was_in_call = true;
                         let frames = crate::video::collect_changed(&peers_v, &mut seen);
+                        let changed = !frames.is_empty();
                         for f in frames {
                             match tiles.iter_mut().find(|t| t.id == f.id && t.lane == f.lane) {
                                 Some(t) => *t = f,
@@ -1202,7 +1203,7 @@ pub fn run(
                         }
                         // cámaras ocultas: fuera del mosaico (sin tirar el carril)
                         tiles.retain(|t| !t.cam_hidden);
-                        if !tiles.is_empty() {
+                        if changed && !tiles.is_empty() {
                             // orden estable: primero la pantalla, luego cámaras por nombre
                             tiles.sort_by(|a, b| {
                                 (a.lane as u8, a.name.as_str())
@@ -1237,7 +1238,11 @@ pub fn run(
                             )));
                         });
                     }
-                    std::thread::sleep(Duration::from_millis(if in_call { 66 } else { 250 }));
+                    if in_call {
+                        crate::video::wait_picture(Duration::from_millis(100));
+                    } else {
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
                 }
             })
             .unwrap();

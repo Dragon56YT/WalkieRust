@@ -28,7 +28,7 @@ use iroh::endpoint::Connection;
 use iroh::EndpointId;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 // NOTA DE ARQUITECTURA: los frames decodificados se guardan como RGB crudo
@@ -37,10 +37,91 @@ use std::time::{Duration, Instant};
 // envío, red…). La conversión a imagen de Slint ocurre SOLO en el hilo de UI
 // (`video::pump` → `invoke_from_event_loop`), que es donde debe ser.
 
-/// Pacing entre fragmentos: ~1008 B cada 800 µs ≈ 1,2 MB/s ≈ 10 Mbps de
-/// techo por Carril. Si el enlace no da más, `send_datagram` falla o el buffer
-/// se llena → se cuenta y el frame se pierde en el receptor (por diseño).
-const FRAG_PACE_US: u64 = 800;
+/// Fragmentos (~1 KB) que salen juntos antes de ceder 1 ms (~8 MB/s).
+const BURST: usize = 8;
+
+/// Codificador del carril: H.264 por hardware → H.264 por software → JPEG.
+struct Codec {
+    quality: u8,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fps: u8,
+    #[cfg(windows)]
+    h264: Option<crate::h264_mf::Encoder>,
+    /// 0 = probar hardware, 1 = software, 2 = JPEG
+    #[cfg(windows)]
+    level: u8,
+}
+
+impl Codec {
+    fn new(quality: u8, fps: u8) -> Self {
+        Self {
+            quality,
+            fps,
+            #[cfg(windows)]
+            h264: None,
+            #[cfg(windows)]
+            level: 0,
+        }
+    }
+
+    fn jpeg(&self, frame: &CapFrame) -> Vec<Vec<u8>> {
+        match encode_jpeg(frame, self.quality) {
+            Ok(j) => vec![j],
+            Err(_) => {
+                STATS.enc_dropped.fetch_add(1, Ordering::Relaxed);
+                Vec::new()
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn encode(&mut self, frame: &CapFrame) -> Vec<Vec<u8>> {
+        self.jpeg(frame)
+    }
+
+    #[cfg(windows)]
+    fn encode(&mut self, frame: &CapFrame) -> Vec<Vec<u8>> {
+        // múltiplos de 16: recorta como mucho 15 px y evita relleno
+        let (w, h) = (frame.w & !15, frame.h & !15);
+        if w < 64 || h < 64 {
+            return self.jpeg(frame);
+        }
+        while self.level < 2 {
+            if self.h264.as_ref().map_or(true, |e| (e.w, e.h) != (w, h)) {
+                self.h264 = None;
+                let fps = self.fps.max(1) as u32;
+                // ~0,07–0,14 bits por píxel según calidad, con techo de 10 Mbps
+                let rate = (w as u64 * h as u64 * fps as u64 * self.quality.max(40) as u64 / 700)
+                    .clamp(500_000, 10_000_000) as u32;
+                match crate::h264_mf::Encoder::new(w, h, fps, rate, self.level == 0) {
+                    Ok(e) => {
+                        let kind = if e.hardware { "hardware" } else { "software" };
+                        log::info(&format!("vídeo: H.264 por {kind} {w}×{h} {rate} b/s"));
+                        self.h264 = Some(e);
+                    }
+                    Err(e) => {
+                        log::info(&format!(
+                            "vídeo: H.264 nivel {} no disponible: {e:#}",
+                            self.level
+                        ));
+                        self.level += 1;
+                        continue;
+                    }
+                }
+            }
+            let Some(enc) = self.h264.as_mut() else { break };
+            match enc.encode(&frame.rgb, frame.w as usize, frame.t_us) {
+                Ok(units) => return units,
+                Err(e) => {
+                    log::error(&format!("vídeo: fallo del codificador: {e:#}"));
+                    self.h264 = None;
+                    self.level += 1;
+                }
+            }
+        }
+        self.jpeg(frame)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // estadísticas globales (Modo Debug · Fase 1 las lee para el panel)
@@ -234,7 +315,7 @@ pub fn seq_lt_u16(a: u16, b: u16) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Trabajo para el hilo de decodificación: quién, carril y JPEG crudo.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct DecKey {
     id: EndpointId,
     lane: Lane,
@@ -242,7 +323,76 @@ struct DecKey {
 
 struct DecJob {
     key: DecKey,
-    jpeg: Vec<u8>,
+    frame: u16,
+    data: Vec<u8>,
+}
+
+fn is_jpeg(data: &[u8]) -> bool {
+    data.starts_with(&[0xFF, 0xD8])
+}
+
+/// Aviso «hay trabajo» y «hay imagen nueva»: nadie sondea con esperas fijas.
+static JOB_READY: Condvar = Condvar::new();
+static PIC_READY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+fn signal_picture() {
+    *PIC_READY.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    PIC_READY.1.notify_one();
+}
+
+/// La UI duerme aquí hasta que haya imagen nueva (o venza `max`).
+pub fn wait_picture(max: Duration) {
+    let g = PIC_READY.0.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok((mut g, _)) = PIC_READY.1.wait_timeout_while(g, max, |new| !*new) {
+        *g = false;
+    }
+}
+
+/// Estado H.264 de un carril recibido.
+#[cfg(windows)]
+struct H264Lane {
+    dec: crate::h264_mf::Decoder,
+    last: Option<u16>,
+}
+
+#[cfg(windows)]
+type Decoders = std::collections::HashMap<DecKey, H264Lane>;
+#[cfg(not(windows))]
+type Decoders = ();
+
+#[cfg(windows)]
+fn decode_h264(lanes: &mut Decoders, job: &DecJob) -> anyhow::Result<Option<CapFrame>> {
+    let key_frame = crate::yuv::has_nal(&job.data, 5);
+    if !lanes.contains_key(&job.key) {
+        if !key_frame {
+            return Ok(None); // hasta el primer frame clave no hay imagen
+        }
+        lanes.insert(
+            job.key,
+            H264Lane {
+                dec: crate::h264_mf::Decoder::new()?,
+                last: None,
+            },
+        );
+    }
+    let Some(lane) = lanes.get_mut(&job.key) else {
+        return Ok(None);
+    };
+    // Un hueco corrompería la imagen: esperar al siguiente frame clave.
+    if !key_frame && lane.last != Some(job.frame.wrapping_sub(1)) {
+        lane.last = None;
+        return Ok(None);
+    }
+    lane.last = Some(job.frame);
+    Ok(lane
+        .dec
+        .decode(&job.data)?
+        .map(|(w, h, rgb)| CapFrame { w, h, rgb, t_us: 0 }))
+}
+
+#[cfg(not(windows))]
+fn decode_h264(_: &mut Decoders, _: &DecJob) -> anyhow::Result<Option<CapFrame>> {
+    anyhow::bail!("H.264 solo en Windows")
 }
 
 /// Cola con COALESCENCIA por (participante, carril): si llega un frame más
@@ -267,17 +417,28 @@ pub fn register(peers: Peers) {
 fn decode_loop(peers: Peers) {
     let mut rx_t0 = Instant::now();
     let mut rx_n: u64 = 0;
+    let mut lanes = Decoders::default();
     loop {
         let job = {
-            let mut q = decode_q().lock().unwrap_or_else(|e| e.into_inner());
+            let q = decode_q().lock().unwrap_or_else(|e| e.into_inner());
+            let (mut q, _) = JOB_READY
+                .wait_timeout_while(q, Duration::from_secs(10), |q| q.is_empty())
+                .unwrap_or_else(|e| e.into_inner());
             q.pop_front()
         };
         let Some(job) = job else {
-            std::thread::sleep(Duration::from_millis(20));
+            // 10 s sin vídeo: soltar los decodificadores (RAM)
+            lanes = Decoders::default();
             continue;
         };
-        match decode_jpeg(&job.jpeg) {
-            Ok(frame) => {
+        let decoded = if is_jpeg(&job.data) {
+            decode_jpeg(&job.data).map(Some)
+        } else {
+            decode_h264(&mut lanes, &job)
+        };
+        match decoded {
+            Ok(None) => {}
+            Ok(Some(frame)) => {
                 if frame.w == 0 || frame.h == 0 {
                     continue;
                 }
@@ -290,6 +451,8 @@ fn decode_loop(peers: Peers) {
                     STATS.rx_frames.fetch_add(1, Ordering::Relaxed);
                     rx_n += 1;
                 }
+                drop(g);
+                signal_picture();
             }
             Err(_) => {
                 STATS.dec_failed.fetch_add(1, Ordering::Relaxed);
@@ -332,24 +495,21 @@ pub fn rx_datagram(p: &[u8], peers: &Peers, id: EndpointId) {
             closed = l.asm.push(frame, idx, total, payload);
         }
     }
-    if let Some(jpeg) = closed {
-        let q = decode_q();
-        let mut q = q.lock().unwrap_or_else(|e| e.into_inner());
-        // coalescencia: reemplaza el frame pendiente del MISMO panel
-        if let Some(pos) = q.iter().position(|j| j.key == DecKey { id, lane }) {
-            q[pos] = DecJob {
-                key: DecKey { id, lane },
-                jpeg,
-            };
-        } else {
-            if q.len() >= DECODE_Q_CAP {
-                q.pop_front(); // techo de RAM: el más viejo se tira
-            }
-            q.push_back(DecJob {
-                key: DecKey { id, lane },
-                jpeg,
-            });
+    if let Some(data) = closed {
+        let key = DecKey { id, lane };
+        let mut q = decode_q().lock().unwrap_or_else(|e| e.into_inner());
+        if is_jpeg(&data) {
+            // JPEG: cada frame es independiente, solo importa el último
+            q.retain(|j| j.key != key);
+        } else if q.iter().filter(|j| j.key == key).count() >= 4 {
+            // H.264 atrasado: tirar la cola; el hueco hace esperar al IDR
+            q.retain(|j| j.key != key);
         }
+        if q.len() >= DECODE_Q_CAP * 2 {
+            q.pop_front(); // techo de RAM
+        }
+        q.push_back(DecJob { key, frame, data });
+        JOB_READY.notify_one();
     }
 }
 
@@ -445,13 +605,14 @@ fn send_loop(
     stop: Arc<AtomicBool>,
     lane: Lane,
     quality: u8,
-    _fps: u8, // el ritmo lo marca la sesión de captura; aquí solo envía lo que llega
+    fps: u8,
 ) {
     crate::jitter::boost_net_thread();
     let mut frame_id: u16 = 0;
     let mut pkt = vec![0u8; VIDEO_FRAG_HDR + VIDEO_FRAG_PAYLOAD];
     let mut sent_t0 = Instant::now();
     let mut sent_n: u64 = 0;
+    let mut codec = Codec::new(quality, fps);
     while !stop.load(Ordering::Relaxed) {
         let Some(mut frame) = cap.recv_timeout(Duration::from_millis(500)) else {
             if cap.ended() {
@@ -467,52 +628,47 @@ fn send_loop(
         if frame.rgb.is_empty() {
             continue;
         }
-        let jpeg = match encode_jpeg(&frame, quality) {
-            Ok(j) => j,
-            Err(_) => {
-                STATS.enc_dropped.fetch_add(1, Ordering::Relaxed);
-                continue;
-            }
-        };
-        if jpeg.len() > VIDEO_FRAME_MAX {
-            STATS.enc_dropped.fetch_add(1, Ordering::Relaxed);
-            continue;
-        }
-        let frags = fragment(&jpeg);
-        if frags.is_empty() {
-            continue;
-        }
-        let total = frags.len() as u16;
         // conexiones actuales (lock corto, como el hilo de voz)
         let conns: Vec<Connection> = {
             let g = peers.lock().unwrap_or_else(|e| e.into_inner());
             g.values().map(|p| p.conn.clone()).collect()
         };
         if conns.is_empty() {
-            continue; // nadie: no se envía
+            continue; // nadie: ni se codifica ni se envía
         }
-        'frame: for (idx, payload) in frags.iter().enumerate() {
-            if stop.load(Ordering::Relaxed) {
-                break 'frame;
+        for unit in codec.encode(&frame) {
+            // el número avanza aunque se descarte: así el receptor ve el hueco
+            let id = frame_id;
+            frame_id = frame_id.wrapping_add(1);
+            let frags = fragment(&unit);
+            if unit.len() > VIDEO_FRAME_MAX || frags.is_empty() {
+                STATS.enc_dropped.fetch_add(1, Ordering::Relaxed);
+                continue;
             }
-            let len = write_video_frag(&mut pkt, lane, frame_id, idx as u16, total, payload);
-            let bytes = bytes::Bytes::copy_from_slice(&pkt[..len]);
-            for c in &conns {
-                match c.send_datagram(bytes.clone()) {
-                    Ok(()) => {
-                        STATS.tx_frags.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(_) => {
-                        STATS.tx_err.fetch_add(1, Ordering::Relaxed);
+            let total = frags.len() as u16;
+            for (idx, payload) in frags.iter().enumerate() {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let len = write_video_frag(&mut pkt, lane, id, idx as u16, total, payload);
+                let bytes = bytes::Bytes::copy_from_slice(&pkt[..len]);
+                for c in &conns {
+                    match c.send_datagram(bytes.clone()) {
+                        Ok(()) => {
+                            STATS.tx_frags.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            STATS.tx_err.fetch_add(1, Ordering::Relaxed);
+                        }
                     }
                 }
-            }
-            // pacing: reparte el frame por el periodo natural del carril
-            if idx + 1 < frags.len() {
-                std::thread::sleep(Duration::from_micros(FRAG_PACE_US));
+                // ráfagas de 8 KB con 1 ms entre ellas: antes se esperaba
+                // tras CADA trozo y un frame de 50 KB tardaba 40 ms en salir
+                if idx % BURST == BURST - 1 && idx + 1 < frags.len() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
         }
-        frame_id = frame_id.wrapping_add(1);
         sent_n += 1;
         let el = sent_t0.elapsed().as_secs();
         if el >= 5 {

@@ -28,7 +28,7 @@ struct Api {
     create_reader: CreateReader,
 }
 
-unsafe fn sym(dll: &str, name: &[u8]) -> anyhow::Result<*const c_void> {
+pub(crate) unsafe fn sym(dll: &str, name: &[u8]) -> anyhow::Result<*const c_void> {
     let wide: Vec<u16> = dll.encode_utf16().chain([0]).collect();
     let module = LoadLibraryW(wide.as_ptr());
     let p = if module == 0 {

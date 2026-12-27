@@ -1,5 +1,7 @@
 # WalkieRust · Progreso
 
+> **`v0.12.2-beta1` (27/12/2026, Claude · latencia de vídeo):** H.264 por Media Foundation (hardware → software → JPEG), envío en ráfagas, decodificador y UI despertados por aviso en vez de sondeo. Los participantes deben tener todos ≥ 0.12.2 para verse. **Sin probar en Windows real.**
+
 > **`v0.12.1-beta1` (27/12/2026, Claude · control de calidad, tanda 1):** la captura muerta (cámara desconectada o ventana cerrada) ya no gira al 100 % de un núcleo y la interfaz lo avisa; `ci` anota los fallos y mide arranque, RAM y CPU en reposo (trabajo `medir`). Además: el actualizador solo cuenta arranques de la instancia principal; la cámara abre sin bloquear la llamada; audio de escritorio caído se refleja en la UI. Sin probar en Windows real.
 
 > **`v0.12.0-beta1` (26/12/2026, Claude):** backend de cámara Media Foundation (`src/camera_mf.rs`, DLL cargadas solo al usarla) y envío de vídeo que descarta frames atrasados. Compilado y enlazado para Windows (objetivo GNU); **sin probar en Windows real** y sin mediciones de RAM/latencia.

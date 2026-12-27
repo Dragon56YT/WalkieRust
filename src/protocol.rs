@@ -39,7 +39,7 @@ pub const VIDEO_FRAME_MAX: usize = 512 * 1024;
 pub const VIDEO_FRAG_MAX: usize = 576;
 
 /// Identificador de carril de vídeo: 0 = pantalla compartida, 1 = cámara.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Lane {
     Screen = 0,
     Camera = 1,

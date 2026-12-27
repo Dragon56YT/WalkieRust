@@ -12,6 +12,8 @@ mod capture; // Beta 0.11 · Fase 3: captura de pantalla/ventana/región y cáma
 mod deeplink; // Beta 5 QoL: enlace walkie:// y instancia única
 mod diag; // Beta 0.11 · Modo Debug (laboratorio técnico): diagnóstico integrado
 mod friends;
+#[cfg(windows)]
+mod h264_mf;
 mod hotkeys;
 mod jitter;
 mod log;
@@ -28,6 +30,7 @@ mod ui;
 mod update; // auto-actualización desde GitHub Releases
 mod video; // Beta 0.11 · Fase 4: transporte de vídeo (pantalla/cámara)
 mod xfer;
+mod yuv;
 
 slint::include_modules!();
 
