@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex};
 
 fn main() {
     log::init();
+    update::rollback_if_broken();
 
     // Beta 5 QoL: enlace rápido walkie:// (abrir invitaciones con 1 clic) e
     // instancia única (evitar abrir la app dos veces por accidente).
@@ -259,6 +260,9 @@ fn main() {
     let _ = act_tx_shutdown.send(msg::Action::Shutdown);
     let _ = shutdown_rx.recv_timeout(std::time::Duration::from_millis(450));
     log::info("WalkieRust cerrado");
-    update::relaunch_if_installed();
+    // Cierre normal: la versión actual funciona (no tocar si acaba de instalarse otra).
+    if !update::relaunch_if_installed() {
+        update::confirm_on_exit();
+    }
     std::process::exit(0);
 }

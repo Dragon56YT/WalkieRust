@@ -29,7 +29,7 @@ fn parse_version(v: &str) -> Option<Ver> {
 }
 
 /// La release más nueva que `current` con un `.exe` y su huella SHA-256.
-fn pick(json: &str, current: &str) -> Option<Release> {
+fn pick(json: &str, current: &str, bad: Option<&str>) -> Option<Release> {
     let list: serde_json::Value = serde_json::from_str(json).ok()?;
     let mut best: Option<(Ver, Release)> = None;
     let cur = parse_version(current)?;
@@ -41,7 +41,10 @@ fn pick(json: &str, current: &str) -> Option<Release> {
         let Some(ver) = parse_version(tag) else {
             continue;
         };
-        if ver <= cur || best.as_ref().is_some_and(|(b, _)| ver <= *b) {
+        if ver <= cur
+            || bad == Some(tag.trim_start_matches('v'))
+            || best.as_ref().is_some_and(|(b, _)| ver <= *b)
+        {
             continue;
         }
         let found = r["assets"].as_array().and_then(|a| {
@@ -96,7 +99,14 @@ fn check() -> Option<Release> {
             API,
         ],
     )?;
-    pick(&json, env!("CARGO_PKG_VERSION"))
+    let bad = std::env::current_exe()
+        .ok()
+        .and_then(|e| std::fs::read_to_string(e.with_extension("bad")).ok());
+    pick(
+        &json,
+        env!("CARGO_PKG_VERSION"),
+        bad.as_deref().map(str::trim),
+    )
 }
 
 /// Descarga junto al `.exe` y verifica la huella. Devuelve el archivo listo.
@@ -141,20 +151,75 @@ pub fn start() {
     if !cfg!(windows) {
         return;
     }
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(exe.with_extension("old"));
-    }
     let _ = std::thread::Builder::new()
         .name("actualizador".into())
-        .spawn(|| loop {
-            if let Some(rel) = check() {
-                if let Some(file) = download(&rel) {
-                    *READY.lock().unwrap() = Some((rel.version, file));
-                    return;
-                }
+        .spawn(|| {
+            let started = std::time::Instant::now();
+            let mut found = search();
+            // Si aguanta 20 s abierta, la versión nueva se da por buena.
+            std::thread::sleep(
+                std::time::Duration::from_secs(20).saturating_sub(started.elapsed()),
+            );
+            confirm();
+            while !found {
+                std::thread::sleep(std::time::Duration::from_secs(30 * 60));
+                found = search();
             }
-            std::thread::sleep(std::time::Duration::from_secs(30 * 60));
         });
+}
+
+fn search() -> bool {
+    let Some(rel) = check() else { return false };
+    let Some(file) = download(&rel) else {
+        return false;
+    };
+    *READY.lock().unwrap() = Some((rel.version, file));
+    true
+}
+
+fn confirm() {
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = std::fs::remove_file(exe.with_extension("trial"));
+        let _ = std::fs::remove_file(exe.with_extension("old"));
+    }
+}
+
+/// Si la versión recién instalada no llegó a confirmarse en dos arranques,
+/// vuelve la anterior. Se llama lo primero de todo en `main`.
+pub fn rollback_if_broken() {
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let trial = exe.with_extension("trial");
+    let Ok(text) = std::fs::read_to_string(&trial) else {
+        return;
+    };
+    let (version, tries) = text.split_once(' ').unwrap_or((&text, "0"));
+    let tries: u32 = tries.trim().parse().unwrap_or(0);
+    let old = exe.with_extension("old");
+    if tries < 2 || !old.exists() {
+        let _ = std::fs::write(&trial, format!("{version} {}", tries + 1));
+        return;
+    }
+    let broken = exe.with_extension("broken");
+    let _ = std::fs::remove_file(&broken);
+    if std::fs::rename(&exe, &broken).is_err() {
+        return;
+    }
+    if std::fs::rename(&old, &exe).is_err() {
+        let _ = std::fs::rename(&broken, &exe);
+        return;
+    }
+    let _ = std::fs::write(exe.with_extension("bad"), version);
+    let _ = std::fs::remove_file(&trial);
+    if std::process::Command::new(&exe).spawn().is_ok() {
+        std::process::exit(0);
+    }
+}
+
+/// Cerrar con normalidad también cuenta como arranque bueno.
+pub fn confirm_on_exit() {
+    confirm();
 }
 
 pub fn ready_version() -> Option<String> {
@@ -164,7 +229,7 @@ pub fn ready_version() -> Option<String> {
 /// Cambia el `.exe` en disco. Windows permite renombrar un programa en marcha;
 /// si algo falla se restaura el anterior. Después hay que cerrar la app.
 pub fn install() -> std::io::Result<()> {
-    let Some((_, new)) = READY.lock().unwrap().clone() else {
+    let Some((version, new)) = READY.lock().unwrap().clone() else {
         return Ok(());
     };
     let exe = std::env::current_exe()?;
@@ -175,17 +240,20 @@ pub fn install() -> std::io::Result<()> {
         let _ = std::fs::rename(&old, &exe);
         return Err(e);
     }
+    let _ = std::fs::write(exe.with_extension("trial"), format!("{version} 0"));
     *RELAUNCH.lock().unwrap() = Some(exe);
     Ok(())
 }
 
 /// Último paso antes de salir: abrir la versión nueva.
-pub fn relaunch_if_installed() {
+pub fn relaunch_if_installed() -> bool {
     if let Some(exe) = RELAUNCH.lock().unwrap().take() {
         if let Err(e) = std::process::Command::new(exe).arg("--actualizado").spawn() {
             crate::log::error(&format!("actualización: no se pudo reabrir ({e})"));
         }
+        return true;
     }
+    false
 }
 
 #[cfg(test)]
@@ -214,8 +282,11 @@ mod tests {
             rel("v0.13.0", "\"sha256:BB\""),
             rel("v0.14.0", "null")
         );
-        let r = pick(&json, "0.12.0-beta1").unwrap();
+        let r = pick(&json, "0.12.0-beta1", None).unwrap();
         assert_eq!((r.version.as_str(), r.sha256.as_str()), ("0.13.0", "bb"));
-        assert!(pick(&json, "0.13.0").is_none());
+        assert!(pick(&json, "0.13.0", None).is_none());
+        // Una versión que ya falló no se vuelve a instalar.
+        let r = pick(&json, "0.8.0", Some("0.13.0")).unwrap();
+        assert_eq!(r.version, "0.9.0");
     }
 }

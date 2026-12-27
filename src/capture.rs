@@ -645,7 +645,7 @@ mod platform {
                 return None;
             }
             let mut rgb = Vec::with_capacity(w * h * 3);
-            for px in raw.chunks_exact(4) {
+            for px in raw.as_chunks::<4>().0 {
                 rgb.push(px[2]); // R (BGRA → RGB)
                 rgb.push(px[1]); // G
                 rgb.push(px[0]); // B

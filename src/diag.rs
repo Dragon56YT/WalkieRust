@@ -634,7 +634,7 @@ fn fmt_thousands(n: u32) -> String {
     for (i, c) in s.chars().enumerate() {
         out.push(c);
         let rem = len - 1 - i;
-        if rem > 0 && rem % 3 == 0 {
+        if rem > 0 && rem.is_multiple_of(3) {
             out.push('.');
         }
     }

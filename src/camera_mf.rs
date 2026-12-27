@@ -136,7 +136,7 @@ unsafe fn open(api: Api, id: &str) -> anyhow::Result<(IMFMediaSource, IMFSourceR
         i += 1;
         let size = t.GetUINT64(&MF_MT_FRAME_SIZE).unwrap_or(0);
         let (w, h) = (size >> 32, size & 0xFFFF_FFFF);
-        if w <= 1280 && h <= 720 && best.as_ref().map_or(true, |(a, _)| w * h > *a) {
+        if w <= 1280 && h <= 720 && best.as_ref().is_none_or(|(a, _)| w * h > *a) {
             best = Some((w * h, t));
         }
     }
@@ -169,7 +169,7 @@ unsafe fn to_rgb(sample: &IMFSample, w: u32, h: u32) -> anyhow::Result<Vec<u8>> 
     let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
     for y in 0..h as isize {
         let row = std::slice::from_raw_parts(row0.offset(y * pitch as isize), w as usize * 4);
-        for px in row.chunks_exact(4) {
+        for px in row.as_chunks::<4>().0 {
             rgb.extend_from_slice(&[px[2], px[1], px[0]]);
         }
     }

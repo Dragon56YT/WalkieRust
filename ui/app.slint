@@ -209,8 +209,15 @@ component Btn inherits Rectangle {
     in property <bool> enabled: true;
     callback clicked();
     height: self.small ? 28px : 36px;
+    min-width: min(measure.preferred-width + (self.small ? 26px : 34px), 190px);
     border-radius: self.small ? 7px : 9px;
-    background: self.danger
+    measure := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.small ? 11px : 12px;
+        font-weight: 700;
+    }
+    background: !self.enabled ? Theme.panel-2 : self.danger
         ? (ta.has-hover ? #FF6E6E : Theme.bad)
         : (self.primary
             ? (ta.has-hover ? Theme.accent-hi : Theme.accent)
@@ -219,10 +226,10 @@ component Btn inherits Rectangle {
                 : (self.ghost
                     ? (ta.has-hover ? Theme.panel-3 : #00000000)
                     : (ta.has-hover ? Theme.raised : Theme.panel-2))));
-    border-width: (self.primary || self.danger) ? 0px : 1px;
+    border-width: ((self.primary || self.danger) && self.enabled) ? 0px : 1px;
     border-color: self.active ? #FFB03A66 : (self.ghost ? Theme.line : Theme.line-2);
     animate background { duration: 90ms; }
-    opacity: self.enabled ? 1.0 : 0.6;
+    opacity: ta.pressed ? 0.75 : 1.0;
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
         enabled: root.enabled;
@@ -567,7 +574,6 @@ component Seg inherits Rectangle {
             }
             HorizontalLayout {
                 padding-left: 6px; padding-right: 6px; spacing: 5px; alignment: center;
-                if root.val == i: Led { d: 5px; width: 5px; height: 5px; c-on: Theme.accent; lit: true; }
                 Text {
                     text: o;
                     color: root.val == i ? Theme.accent : Theme.dim;
@@ -883,7 +889,7 @@ export component MainWindow inherits Window {
     always-on-top: root.win-topmost; // ventana nativa siempre encima (winit), espejo de la propiedad
     preferred-width: 1080px;
     preferred-height: 700px;
-    min-width: 860px;
+    min-width: 980px;
     min-height: 560px;
     background: Theme.bg;
 
@@ -909,6 +915,7 @@ export component MainWindow inherits Window {
     in property <string> call-status: "";
     in property <string> duration: "";
     in property <int> n-parts: 0;
+    in property <bool> any-selected: false;
     in-out property <int> unread-chat: 0;
     // micro y dsp
     in property <float> mic-level: 0;
@@ -1255,7 +1262,7 @@ export component MainWindow inherits Window {
                     if root.in-call: NavBtn {
                         label: "En llamada";
                         live: true;
-                        badge: root.unread-chat > 0 ? ("" + root.unread-chat) : ("" + root.n-parts);
+                        badge: root.unread-chat > 0 ? ("" + root.unread-chat) : (root.n-parts > 0 ? "" + root.n-parts : "");
                         selected: root.screen == 1 && !root.compact-mode;
                         clicked => { root.compact-mode = false; root.open-call-screen(); }
                     }
@@ -1375,7 +1382,7 @@ export component MainWindow inherits Window {
                             clicked => { root.probe-presence(); }
                         } }
                         VC { Btn { small: true; text: root.add-panel-open ? "Cerrar" : "+ Añadir amigo"; active: root.add-panel-open; clicked => { root.add-panel-open = !root.add-panel-open; } } }
-                        if root.friends.length > 0: VC { Btn { small: true; text: "Llamar selección"; primary: true; clicked => { root.call-selection(); } } }
+                        if root.friends.length > 0: VC { Btn { small: true; text: "Llamar selección"; primary: true; enabled: root.any-selected; clicked => { root.call-selection(); } } }
                     }
 
                     if root.add-panel-open: Rectangle {
@@ -1616,7 +1623,7 @@ export component MainWindow inherits Window {
                                     if root.room-locked: VC { Chip { text: "BLOQ"; tint: Theme.warn; back: Theme.warn-soft; edge: #FF7A4555; } }
                                 }
                                 Text {
-                                    text: (root.duration != "" ? (root.duration + " · ") : "") + root.n-parts + " en llamada · Opus 48 kHz";
+                                    text: (root.duration != "" ? (root.duration + " · ") : "") + (root.n-parts > 0 ? root.n-parts + " en llamada" : "solo tú") + " · Opus 48 kHz";
                                     color: Theme.muted; font-size: 11px; font-family: "Consolas";
                                     overflow: TextOverflow.elide;
                                 }
@@ -1985,8 +1992,8 @@ export component MainWindow inherits Window {
                     // ScrollView propaga el ancho natural de las burbujas y el panel
                     // le roba ancho a la mesa de mezclas)
                     if root.chat-open: Rectangle {
-                        min-width: root.chat-width;
-                        max-width: root.chat-width;
+                        min-width: max(220px, min(root.chat-width, root.width - 640px));
+                        max-width: max(220px, min(root.chat-width, root.width - 640px));
                         background: Theme.panel;
                         VerticalLayout {
                             padding: 14px; spacing: 10px;
@@ -2062,11 +2069,13 @@ export component MainWindow inherits Window {
                             alignment: center;
                             padding-bottom: 12px;
                             Rectangle {
-                                height: 54px; border-radius: 14px;
+                                height: 90px; border-radius: 14px;
                                 background: Theme.panel;
                                 border-width: 1px; border-color: Theme.line-2;
-                                HorizontalLayout {
-                                    padding-left: 13px; padding-right: 13px; spacing: 7px;
+                                VerticalLayout {
+                                    padding: 10px; padding-left: 13px; padding-right: 13px; spacing: 8px;
+                                    HorizontalLayout {
+                                    alignment: center; spacing: 7px;
                                     VC { width: 9px; Led { d: 9px; width: 9px; height: 9px; c-on: Theme.live; lit: root.in-call; } }
                                     VC { Btn {
                                         small: true;
@@ -2111,9 +2120,18 @@ export component MainWindow inherits Window {
                                         active: root.all-muted; ghost: !root.all-muted;
                                         clicked => { root.toggle-mute-all(); }
                                     } }
-                                    // ---- Beta 0.11: pantalla, cámara y escritorio ----
                                     VC { Btn {
-                                        small: true; min-width: 86px;
+                                        small: true;
+                                        text: "Colgar";
+                                        danger: true;
+                                        clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } }
+                                    } }
+                                    }
+                                    // ---- Beta 0.11: pantalla, cámara y escritorio ----
+                                    HorizontalLayout {
+                                    alignment: center; spacing: 7px;
+                                    VC { Btn {
+                                        small: true;
                                         text: root.share-screen-on ? "■ PANTALLA" : "Pantalla";
                                         active: root.share-screen-on;
                                         clicked => {
@@ -2122,7 +2140,7 @@ export component MainWindow inherits Window {
                                         }
                                     } }
                                     VC { Btn {
-                                        small: true; min-width: 68px;
+                                        small: true;
                                         text: root.share-camera-on ? "■ Cámara" : "Cámara";
                                         active: root.share-camera-on;
                                         clicked => {
@@ -2131,18 +2149,13 @@ export component MainWindow inherits Window {
                                         }
                                     } }
                                     VC { Btn {
-                                        small: true; min-width: 82px;
+                                        small: true;
                                         text: root.share-desk-on ? "■ ESCRITORIO" : "Escritorio";
                                         active: root.share-desk-on; ghost: !root.share-desk-on;
                                         clicked => { root.toggle-desk(); }
                                     } }
                                     VC { Btn { small: true; text: "Compacto"; ghost: true; clicked => { root.compact-mode = true; } } }
-                                    VC { Btn {
-                                        small: true;
-                                        text: "Colgar";
-                                        danger: true;
-                                        clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } }
-                                    } }
+                                    }
                                 }
                             }
                         }
@@ -2295,19 +2308,19 @@ export component MainWindow inherits Window {
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text { text: "Pulsar para hablar"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } } }
+                                    VC { Btn { small: true; text: root.ptt-key == "—" ? "Asignar" : root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } } }
                                     VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(0); } } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text { text: "Silenciar micro"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } } }
+                                    VC { Btn { small: true; text: root.mute-key == "—" ? "Asignar" : root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } } }
                                     VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(1); } } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
                                     Text { text: "Ensordecer"; color: Theme.text; font-size: 13px; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } } }
+                                    VC { Btn { small: true; text: root.deafen-key == "—" ? "Asignar" : root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } } }
                                     VC { IconBtn { text: "×"; tint: Theme.muted; clicked => { root.clear-key(2); } } }
                                 }
                                 ToggleRow { title: "PTT por pulsación (toggle)"; subtitle: "Una pulsación abre el micro y otra lo cierra; soltar ya no cierra."; checked: root.ptt-toggle; toggled => { root.toggle-ptt-toggle(); } }

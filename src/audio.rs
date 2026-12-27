@@ -454,10 +454,11 @@ fn control(e: Arc<Engine>) {
                 Err(err) => {
                     in_retry_at = now + Duration::from_secs(5);
                     let msg = format!("micro: {err:#}");
+                    let aviso = audio_notice("Micrófono", &format!("{err:#}"));
                     if !in_err_shown {
                         in_err_shown = true;
                         log::error(&msg);
-                        let _ = e.errs.send(msg);
+                        let _ = e.errs.send(aviso);
                     }
                 }
             }
@@ -479,10 +480,11 @@ fn control(e: Arc<Engine>) {
                 Err(err) => {
                     out_retry_at = now + Duration::from_secs(5);
                     let msg = format!("salida: {err:#}");
+                    let aviso = audio_notice("Salida de audio", &format!("{err:#}"));
                     if !out_err_shown {
                         out_err_shown = true;
                         log::error(&msg);
-                        let _ = e.errs.send(msg);
+                        let _ = e.errs.send(aviso);
                     }
                 }
             }
@@ -689,6 +691,14 @@ where
         None,
     )?;
     Ok(stream)
+}
+
+fn audio_notice(what: &str, detail: &str) -> String {
+    if detail.contains("no longer available") {
+        format!("{what}: desconectado. Elige otro en Ajustes.")
+    } else {
+        format!("{what}: no se pudo abrir. Revisa Windows y Ajustes.")
+    }
 }
 
 fn build_output(e: &Arc<Engine>) -> Result<(SendStream, String)> {

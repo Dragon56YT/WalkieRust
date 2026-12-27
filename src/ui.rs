@@ -173,7 +173,7 @@ pub fn run(
     // Restaurar el tamaño y posición recordados de la ventana (Beta 5 QoL).
     {
         let scale = ui.window().scale_factor();
-        let (minw, minh) = ((860.0 * scale) as u32, (560.0 * scale) as u32);
+        let (minw, minh) = ((980.0 * scale) as u32, (560.0 * scale) as u32);
         if ww >= minw && wh >= minh && ww <= 8192 && wh <= 8192 {
             ui.window().set_size(slint::PhysicalSize::new(ww, wh));
             if (wx, wy) != (-1, -1) && pos_on_screen(wx, wy) {
@@ -1297,7 +1297,7 @@ pub fn run(
                     }
                     // La red vuelve a tocar páginas: se devuelven cada minuto.
                     idle_ticks += 1;
-                    if idle_ticks % 600 == 0 {
+                    if idle_ticks.is_multiple_of(600) {
                         trim_working_set();
                     }
                     // Minimizada: no tocar la UI ni enumerar dispositivos (0 FPS de impacto).
@@ -1329,11 +1329,11 @@ pub fn run(
                     errs.extend(std::iter::from_fn(|| errs_rx.try_recv().ok()));
                 }
                 let notes_empty = notes_q.lock().unwrap().is_empty();
-                let check_devs = tick % 10 == 0; // cada ~2-3 s en Ajustes (y siempre sincroniza nombre)
+                let check_devs = tick.is_multiple_of(10); // cada ~2-3 s en Ajustes (y siempre sincroniza nombre)
                 let need_fast = in_call || test;
                 // Beta 5 QoL: renovar «visto hace X» y chips EN LLAMADA cada ~36 s
                 // (0 sondeo de red: solo datos locales que ya están en memoria).
-                let refresh_due = tick % 120 == 0;
+                let refresh_due = tick.is_multiple_of(120);
                 // Beta 0.11: con el panel de diagnóstico abierto no hay reposo total.
                 let dbg_panel_open = DBG_OPEN.load(Ordering::Relaxed);
 
@@ -1489,7 +1489,7 @@ pub fn run(
                 let sleep_ms = if need_fast { 120.0 } else { 250.0 };
                 crate::diag::note_ui_tick(t_iter.elapsed().as_millis() as f32 + sleep_ms);
                 // Refresco del panel de diagnóstico (cada ~0,5 s solo si existe).
-                if tick % 4 == 0 && dbg_panel_open {
+                if tick.is_multiple_of(4) && dbg_panel_open {
                     if let Some(snap) = crate::diag::panel_snapshot() {
                         let _ = slint::invoke_from_event_loop(move || {
                             update_debug_panel(snap);
@@ -2057,6 +2057,7 @@ fn refresh_friends(
             })
             .collect()
     };
+    ui.set_any_selected(rows.iter().any(|r| r.selected));
     // Sin cambios → no tocar el modelo (no resetea hover ni scroll).
     if let Some(m) = ui
         .get_friends()
