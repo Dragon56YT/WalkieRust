@@ -622,9 +622,14 @@ component SecHead inherits Rectangle {
 component Disp inherits Rectangle {
     in property <string> text: "";
     in property <color> tint: Theme.accent;
+    callback clicked();
     height: 30px; border-radius: 7px;
     background: Theme.inset;
-    border-width: 1px; border-color: Theme.line;
+    border-width: 1px; border-color: touch.has-hover ? Theme.accent : Theme.line;
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
     Text {
         x: 10px; width: parent.width - 20px; height: 100%;
         text: root.text;
@@ -1203,11 +1208,11 @@ export component MainWindow inherits Window {
                 // display del código propio
                 VerticalLayout {
                     width: 320px; alignment: center; spacing: 3px;
-                    Text { text: "TU CÓDIGO"; color: Theme.muted; font-size: 8px; font-weight: 800; font-family: "Consolas"; letter-spacing: 2px; }
+                    Text { text: "TU CÓDIGO · CLIC PARA COPIAR"; color: Theme.muted; font-size: 8px; font-weight: 800; font-family: "Consolas"; letter-spacing: 2px; }
                     HorizontalLayout {
                         spacing: 4px;
-                        Disp { horizontal-stretch: 1; text: root.my-code; }
-                        VC { width: 30px; IconBtn { text: "⧉"; tint: Theme.dim; width: 30px; height: 30px; border-radius: 7px; clicked => { root.copy-text(root.my-code); } } }
+                        Disp { horizontal-stretch: 1; text: root.my-code; clicked => { root.copy-text(root.my-code); } }
+                        VC { Btn { small: true; text: "Copiar"; ghost: true; clicked => { root.copy-text(root.my-code); } } }
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
@@ -1277,6 +1282,7 @@ export component MainWindow inherits Window {
                     Rectangle { height: 14px; }
                     Text { text: "SALA"; color: Theme.muted; font-size: 10px; font-weight: 800; letter-spacing: 1.8px; }
                     Btn { small: true; text: "+ Crear sala"; primary: !root.in-call; clicked => { root.create-room(); } }
+                    Text { text: "Crea una sala y se copia tu enlace walkie://"; color: Theme.muted; font-size: 9px; wrap: word-wrap; }
                     Btn { small: true; text: "Pegar walkie://"; ghost: true; clicked => { root.paste-and-join(); } }
                     if root.room-awaiting: Rectangle {
                         height: 64px; border-radius: 10px;
@@ -1724,11 +1730,11 @@ export component MainWindow inherits Window {
                                     VC { width: 7px; Led { d: 7px; width: 7px; height: 7px; c-on: Theme.live; lit: !root.room-locked; } }
                                     Text { text: (root.room-locked ? "Sala bloqueada" : "Sala abierta") + " · Cifrado E2E (iroh)"; color: Theme.live; font-size: 12px; font-weight: 700; vertical-alignment: center; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    if root.room-is-host: VC { Btn { small: true; text: "Copiar ticket"; primary: true; clicked => { root.copy-text(root.room-code); } } }
+                                    if root.room-is-host: VC { Btn { small: true; text: "Copiar enlace walkie://"; primary: true; clicked => { root.copy-text(root.room-code); } } }
                                     if root.room-is-host: VC { Btn { small: true; text: "Regenerar"; clicked => { root.regen-room-code(); } } }
                                     if root.room-is-host: VC { Btn { small: true; text: root.room-locked ? "Abrir" : "Bloquear"; active: root.room-locked; clicked => { root.toggle-room-lock(); } } }
                                 }
-                                Disp { text: root.room-code; }
+                                Disp { text: root.room-code; clicked => { root.copy-text(root.room-code); } }
                             }
                         }
 
@@ -2028,7 +2034,7 @@ export component MainWindow inherits Window {
                                                 Text { text: m.from; color: m.mine ? Theme.accent : Theme.dim; font-size: 10px; font-weight: 800; overflow: TextOverflow.elide; }
                                                 Text { text: m.time; color: Theme.muted; font-size: 9px; font-family: "Consolas"; vertical-alignment: center; }
                                                 Rectangle { horizontal-stretch: 1; }
-                                                VC { width: 18px; IconBtn { text: "⧉"; width: 18px; height: 18px; tint: Theme.muted; clicked => { root.copy-text(m.text); } } }
+                                                VC { width: 18px; IconBtn { text: "C"; width: 18px; height: 18px; tint: Theme.muted; clicked => { root.copy-text(m.text); } } }
                                             }
                                             Text { text: m.text; color: Theme.text; font-size: 12px; wrap: word-wrap; overflow: TextOverflow.elide; }
                                         }
@@ -2666,8 +2672,8 @@ export component MainWindow inherits Window {
                     Text { text: "Pásaselo a tus amigos para que te añadan, o crea una sala y comparte su enlace walkie://. Todo directo entre PCs, sin servidores que guarden nada."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                     HorizontalLayout {
                         spacing: 6px;
-                        Disp { horizontal-stretch: 1; text: root.my-code; }
-                        VC { width: 34px; IconBtn { text: "⧉"; tint: Theme.dim; width: 34px; height: 30px; clicked => { root.copy-text(root.my-code); } } }
+                        Disp { horizontal-stretch: 1; text: root.my-code; clicked => { root.copy-text(root.my-code); } }
+                        VC { Btn { small: true; text: "Copiar"; ghost: true; clicked => { root.copy-text(root.my-code); } } }
                     }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
