@@ -1,0 +1,155 @@
+// WalkieRust · Tema visual y tipos exportados (renderer-software, 0 GPU).
+// Diseño "CABINA v2": obsidiana profunda, superficies limpias, ámbar cálido y
+// verde esmeralda vivo. Sin sombras ni blurs (rendimiento máximo en CPU y ~1 MB minimizada).
+
+export global Theme {
+    // superficies
+    out property <color> bg: #0B0D11;
+    out property <color> panel: #12151B;
+    out property <color> panel-2: #181C24;
+    out property <color> panel-3: #202631;
+    out property <color> raised: #293140;
+    out property <color> inset: #080A0D;
+    // bordes sutiles
+    out property <color> line: #212631;
+    out property <color> line-2: #2E3645;
+    out property <color> line-3: #3C4659;
+    // texto
+    out property <color> text: #F4F6FA;
+    out property <color> dim: #B0B8C7;
+    out property <color> muted: #768092;
+    // acento ámbar firma WalkieRust
+    out property <color> accent: #F5A53D;
+    out property <color> accent-hi: #FFBA60;
+    out property <color> accent-soft: #F5A53D1E;
+    out property <color> accent-edge: #F5A53D5A;
+    out property <color> accent-ink: #1F1202;
+    // estado vivo / hablando / en línea
+    out property <color> live: #3DDC84;
+    out property <color> live-soft: #3DDC841C;
+    out property <color> live-edge: #3DDC8455;
+    out property <color> live-card: #11201A;
+    // aviso y peligro
+    out property <color> warn: #FF7E47;
+    out property <color> warn-soft: #FF7E471C;
+    out property <color> warn-edge: #FF7E4755;
+    out property <color> bad: #F25C5C;
+    out property <color> bad-soft: #F25C5C20;
+    out property <color> bad-edge: #F25C5C5A;
+}
+
+export struct FriendRow {
+    name: string,
+    code: string,
+    initial: string,
+    selected: bool,
+    fav: bool,
+    seen: string,
+    in-call: bool,
+    online: bool,
+    rtt: string,
+}
+
+export struct GroupRow {
+    name: string,
+    count: int,
+}
+
+export struct MemRow {
+    name: string,
+}
+
+export struct RecentRow {
+    label: string,
+    when: string,
+}
+
+export struct PartRow {
+    key: string,
+    name: string,
+    initial: string,
+    speaking: bool,
+    quality: int,
+    info: string,
+    vol: float,
+    vol-txt: string,
+    muted: bool,
+    reconnecting: bool,
+    solo: bool,
+    is-friend: bool,
+    cam: bool,
+    cam-hidden: bool,
+}
+
+export struct ShareRow {
+    kind: int,
+    id: int,
+    title: string,
+    dims: string,
+}
+
+export struct CamRow {
+    id: string,
+    name: string,
+    caps: string,
+}
+
+export struct VideoTile {
+    label: string,
+    key: string,
+    is-cam: bool,
+    w: int,
+    h: int,
+}
+
+export struct ChatRow {
+    from: string,
+    text: string,
+    time: string,
+    mine: bool,
+    is-file: bool,
+    is-image: bool,
+    file-name: string,
+    file-size: string,
+    file-path: string,
+}
+
+export struct OfferRow {
+    id: int,
+    from: string,
+    name: string,
+    size-txt: string,
+    is-image: bool,
+    over-limit: bool,
+}
+
+export struct NoteRow {
+    text: string,
+    strong: bool,
+}
+
+export struct ReqRow {
+    id: string,
+    name: string,
+}
+
+export struct XferRow {
+    id: int,
+    label: string,
+    progress: float,
+}
+
+export struct DiagPeerRow {
+    name: string,
+    rtt: string,
+    route: string,
+    buf: string,
+    loss: string,
+    rx: string,
+    back: string,
+}
+
+export struct DiagEventRow {
+    time: string,
+    text: string,
+}

@@ -74,7 +74,6 @@ fn main() {
         // Un enlace viejo sin recoger no debe abrirse ahora.
         let _ = deeplink::take_handed_over();
     }
-    deeplink::register_protocol();
 
     let (loaded_store, store_warn) = friends::Store::load_checked();
     let store = Arc::new(Mutex::new(loaded_store));
@@ -192,17 +191,21 @@ fn main() {
         let _ = act_tx.send(msg::Action::JoinRoom(ticket));
     }
 
-    // Enlaces pulsados con la app ya abierta.
+    // Enlaces pulsados con la app ya abierta + registro del protocolo en segundo
+    // plano para no retrasar ni un milisegundo la aparición de la ventana.
     {
         let act_tx = act_tx.clone();
         let _ = std::thread::Builder::new()
             .name("enlaces".into())
             .stack_size(128 * 1024)
-            .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(400));
-                if let Some(link) = deeplink::take_handed_over() {
-                    if act_tx.send(msg::Action::JoinRoom(link)).is_err() {
-                        break;
+            .spawn(move || {
+                deeplink::register_protocol();
+                loop {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    if let Some(link) = deeplink::take_handed_over() {
+                        if act_tx.send(msg::Action::JoinRoom(link)).is_err() {
+                            break;
+                        }
                     }
                 }
             });
@@ -230,8 +233,8 @@ fn main() {
             .name("logica".into())
             .stack_size(512 * 1024)
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(1)
+                // Runtime de 1 solo hilo (sin worker extra ni cambios de contexto entre hilos).
+                let rt = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .expect("runtime");

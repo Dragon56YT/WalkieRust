@@ -77,6 +77,7 @@ struct State {
     host_grace_until: Option<Instant>,
     friend_reqs_in: HashMap<EndpointId, String>,
     cancels: crate::xfer::CancelMap,
+    pending_files: crate::xfer::PendingMap,
     dirty: bool,
     // Beta 0.11 · Fases 3–5: transmisiones activas PROPIAS. Al colgar o
     // salir se sueltan aquí (Drop → stop → los hilos liberan captura y
@@ -300,6 +301,9 @@ async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
         conns.push(c);
     }
     st.probe_pending.clear();
+    for (_, tx) in st.pending_files.lock().unwrap().drain() {
+        let _ = tx.send(crate::xfer::IncomingDecision::Reject);
+    }
     for (_, (c, _, _, _)) in st.room_reqs.drain() {
         conns.push(c);
     }
@@ -317,6 +321,7 @@ async fn shutdown_cleanly(ctx: &Ctx, st: &mut State) {
     ctx.ctl.in_call.store(false, Ordering::Relaxed);
     ctx.ctl.ringing.store(false, Ordering::Relaxed);
     ctx.ctl.hold.store(false, Ordering::Relaxed);
+    ctx.ctl.ptt.store(false, Ordering::Relaxed);
     ctx.ctl.wake_ctl();
 
     if !conns.is_empty() {
@@ -583,6 +588,9 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
     }
     st.probe_pending.clear();
     ui(ctx, UiEvent::Probing(false));
+    for (_, tx) in st.pending_files.lock().unwrap().drain() {
+        let _ = tx.send(crate::xfer::IncomingDecision::Reject);
+    }
     st.allowed.clear();
     // Beta 0.11 · Fases 3–5: colgar detiene TODAS las transmisiones propias
     // (pantalla, cámara y audio de escritorio) — línea roja de privacidad:
@@ -607,8 +615,9 @@ fn end_call(ctx: &Ctx, st: &mut State, note: &str) {
     ctx.ctl.in_call.store(false, Ordering::Relaxed);
     ctx.ctl.ringing.store(false, Ordering::Relaxed);
     ctx.ctl.deafened.store(false, Ordering::Relaxed);
-    // La espera no debe filtrarse a la SIGUIENTE llamada (auditoría beta7).
+    // La espera y el PTT (toggle) no deben filtrarse a la SIGUIENTE llamada.
     ctx.ctl.hold.store(false, Ordering::Relaxed);
+    ctx.ctl.ptt.store(false, Ordering::Relaxed);
     ctx.ctl.wake_ctl();
     ctx.snd.ring_off();
     ui(ctx, UiEvent::CallEnded);
@@ -740,6 +749,7 @@ pub async fn run(mut ctx: Ctx) -> anyhow::Result<()> {
         host_grace_until: None,
         friend_reqs_in: HashMap::new(),
         cancels: Arc::new(Mutex::new(HashMap::new())),
+        pending_files: Arc::new(Mutex::new(HashMap::new())),
         dirty: false,
         share_screen: None,
         share_camera: None,
@@ -1156,6 +1166,7 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 ctx.ctl.ns_level.store(p.ns_level.min(3), Ordering::Relaxed);
                 set_f32(&ctx.ctl.ns_mix, p.ns_mix.clamp(0.0, 1.0));
                 ctx.ctl.aec.store(p.aec, Ordering::Relaxed);
+                ui(ctx, UiEvent::SettingsReset);
                 notify(ctx, "Ajustes guardados de este micrófono aplicados.");
             }
         }
@@ -1345,7 +1356,7 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 });
             }
             srcs.push(msg::ShareSrc {
-                kind: 2,
+                kind: 3, // 3 = TestPattern (2 es Region en ShareScreen)
                 id: 0,
                 title: "Patrón de prueba (diagnóstico)".into(),
                 w: 640,
@@ -1408,8 +1419,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             crate::diag::event(&format!("captura: excluir-ventana-propia={on}"));
         }
         Action::TogglePeerCam(id) => {
-            if let Some(p) = ctx.peers.lock().unwrap().get_mut(&id) {
+            let changed = if let Some(p) = ctx.peers.lock().unwrap().get_mut(&id) {
                 p.video.cam_hidden = !p.video.cam_hidden;
+                p.video.camera.gen = p.video.camera.gen.wrapping_add(1);
+                true
+            } else {
+                false
+            };
+            if changed {
+                crate::video::signal_picture();
             }
         }
         Action::ExportBackup => export_backup(ctx),
@@ -1697,10 +1715,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             st.dirty = true;
         }
         Action::SetMaxFileMb(mb) => {
-            let clamped = mb.clamp(1, 100);
+            let clamped = mb.clamp(1, 2048);
             ctx.store.lock().unwrap().settings.max_file_mb = clamped;
             st.dirty = true;
-            notify(ctx, &format!("Límite de archivos: {clamped} MB."));
+            let label = if clamped >= 1024 {
+                format!("{} GB", clamped / 1024)
+            } else {
+                format!("{clamped} MB")
+            };
+            notify(ctx, &format!("Límite de archivos: {label}."));
         }
         Action::TestOutputTone => {
             ctx.ctl.tone_seq.fetch_add(1, Ordering::Relaxed);
@@ -1723,8 +1746,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 notify(ctx, "Nadie conectado todavía para recibir la imagen.");
                 return;
             }
-            let max_bytes =
-                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes = ctx
+                .store
+                .lock()
+                .unwrap()
+                .settings
+                .max_file_mb
+                .clamp(1, 2048) as u64
+                * 1024
+                * 1024;
             let img = match arboard::Clipboard::new().and_then(|mut c| c.get_image()) {
                 Ok(i) => i,
                 Err(_) => {
@@ -1766,8 +1796,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
                 notify(ctx, "Nadie conectado todavía para recibir el archivo.");
                 return;
             }
-            let max_bytes =
-                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes = ctx
+                .store
+                .lock()
+                .unwrap()
+                .settings
+                .max_file_mb
+                .clamp(1, 2048) as u64
+                * 1024
+                * 1024;
             let ui_tx = ctx.ui.clone();
             let cancels = st.cancels.clone();
             let handle = tokio::runtime::Handle::current();
@@ -1782,6 +1819,68 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             if let Some(flag) = st.cancels.lock().unwrap().get(&id) {
                 flag.store(true, Ordering::Relaxed);
             }
+        }
+        Action::RespondFileOffer(id, choice) => {
+            let dec = match choice {
+                0 => crate::xfer::IncomingDecision::AcceptDefault,
+                1 => crate::xfer::IncomingDecision::SaveAs,
+                _ => crate::xfer::IncomingDecision::Reject,
+            };
+            if let Some(tx) = st.pending_files.lock().unwrap().remove(&id) {
+                let _ = tx.send(dec);
+            }
+        }
+        Action::OpenFile(path) => {
+            if !path.is_empty() {
+                crate::xfer::open_file(std::path::Path::new(&path));
+            }
+        }
+        Action::SaveFileAs(src, default_name) => {
+            let ui_tx = ctx.ui.clone();
+            tokio::task::spawn_blocking(move || {
+                let src_p = std::path::Path::new(&src);
+                if !src_p.exists() {
+                    let _ = ui_tx.send(UiEvent::Note(
+                        "El archivo ya no existe en su ruta original.".into(),
+                        false,
+                    ));
+                    return;
+                }
+                if let Some(dst) = crate::xfer::pick_save_path_dialog(&default_name) {
+                    match std::fs::copy(src_p, &dst) {
+                        Ok(_) => {
+                            let _ = ui_tx.send(UiEvent::Note(
+                                format!("Copia guardada en {}", dst.display()),
+                                false,
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = ui_tx
+                                .send(UiEvent::Note(format!("No se pudo guardar: {e}"), false));
+                        }
+                    }
+                }
+            });
+        }
+        Action::PreviewImage(path) => {
+            let ui_tx = ctx.ui.clone();
+            tokio::task::spawn_blocking(move || {
+                let p = std::path::Path::new(&path);
+                let name = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("imagen")
+                    .to_string();
+                match crate::xfer::load_preview_rgb(p, 1600) {
+                    Some((w, h, rgb)) => {
+                        let _ = ui_tx.send(UiEvent::ImagePreview { name, w, h, rgb });
+                    }
+                    None => {
+                        // Formato no PNG/JPEG: abrir en el visor de Windows
+                        crate::xfer::open_file(p);
+                    }
+                }
+            });
         }
         Action::OpenDownloadsFolder => {
             crate::xfer::open_folder(&crate::xfer::received_dir());
@@ -1880,6 +1979,14 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
             ctx.ctl
                 .mute_notes_in_call
                 .store(def.mute_notes_in_call, Ordering::Relaxed);
+            ctx.ctl.side.store(def.side, Ordering::Relaxed);
+            set_f32(&ctx.ctl.side_vol, def.side_vol);
+            ctx.ctl
+                .side_call_only
+                .store(def.side_call_only, Ordering::Relaxed);
+            set_f32(&ctx.ctl.desk_vol, def.desk_vol);
+            ctx.ctl.desk_muted.store(def.desk_muted, Ordering::Relaxed);
+            ctx.ctl.auto_level.store(def.auto_level, Ordering::Relaxed);
             ctx.store.lock().unwrap().settings = def;
             st.dirty = true;
             crate::overlay::update(crate::overlay::OverlayState::default());
@@ -2537,8 +2644,15 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 return;
             }
             let from = name_for(ctx, &id);
-            let max_bytes =
-                ctx.store.lock().unwrap().settings.max_file_mb.clamp(1, 100) as u64 * 1024 * 1024;
+            let max_bytes = ctx
+                .store
+                .lock()
+                .unwrap()
+                .settings
+                .max_file_mb
+                .clamp(1, 2048) as u64
+                * 1024
+                * 1024;
             crate::xfer::spawn_recv_file(
                 from,
                 stream,
@@ -2546,6 +2660,7 @@ fn handle_event(ctx: &Ctx, st: &mut State, e: NetEvent) {
                 crate::xfer::received_dir(),
                 ctx.ui.clone(),
                 st.cancels.clone(),
+                st.pending_files.clone(),
             );
         }
         NetEvent::Closed(id, tag) => {
@@ -2642,10 +2757,17 @@ fn handle_tick(ctx: &Ctx, st: &mut State) {
     }
     if st.share_camera.as_ref().is_some_and(|c| c.ended()) {
         st.share_camera = None;
-        notify(
-            ctx,
-            "La cámara se ha apagado: no se pudo abrir o se desconectó.",
-        );
+        #[cfg(windows)]
+        let detail = crate::camera_mf::take_last_error();
+        #[cfg(not(windows))]
+        let detail: Option<String> = None;
+        match detail {
+            Some(err) => notify(ctx, &format!("Cámara apagada: {err}")),
+            None => notify(
+                ctx,
+                "La cámara se ha apagado: no se pudo abrir o se desconectó.",
+            ),
+        }
         lost = true;
     }
     if st.share_desk.as_ref().is_some_and(|c| c.ended()) {
@@ -3097,6 +3219,13 @@ fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
             ctx.ctl
                 .ptt_tail_ms
                 .store(def.ptt_tail_ms, Ordering::Relaxed);
+            ctx.ctl.side.store(def.side, Ordering::Relaxed);
+            set_f32(&ctx.ctl.side_vol, def.side_vol);
+            ctx.ctl
+                .side_call_only
+                .store(def.side_call_only, Ordering::Relaxed);
+            set_f32(&ctx.ctl.desk_vol, def.desk_vol);
+            ctx.ctl.desk_muted.store(def.desk_muted, Ordering::Relaxed);
             let mut s = ctx.store.lock().unwrap();
             s.settings.mic_mode = def.mic_mode;
             s.settings.threshold = def.threshold;
@@ -3108,6 +3237,11 @@ fn reset_category(ctx: &Ctx, st: &mut State, cat: u8) {
             s.settings.sounds = def.sounds;
             s.settings.auto_level = def.auto_level;
             s.settings.ptt_tail_ms = def.ptt_tail_ms;
+            s.settings.side = def.side;
+            s.settings.side_vol = def.side_vol;
+            s.settings.side_call_only = def.side_call_only;
+            s.settings.desk_vol = def.desk_vol;
+            s.settings.desk_muted = def.desk_muted;
             notify(ctx, "Ajustes de audio restablecidos.");
         }
         1 => {
@@ -4340,7 +4474,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
 
-            // Enviar payload de ~120 KB (> 3 chunks de 32 KB) por stream QUIC prioridad baja
+            // Enviar payload de ~120 KB (> 1 chunk de 64 KB) por stream QUIC prioridad baja
             let payload: Vec<u8> = (0..120_000).map(|i| (i % 251) as u8).collect();
             let conns: Vec<Connection> =
                 a.2.lock()
@@ -4360,22 +4494,35 @@ mod tests {
                 cancels,
             );
 
+            // B debe recibir primero la oferta y aceptarla explícitamente (0.12.6)
+            let mut accepted = false;
             let mut received_path = String::new();
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + Duration::from_secs(12);
             while Instant::now() < deadline {
-                if let Ok(UiEvent::ChatFile {
-                    name,
-                    path,
-                    mine: false,
-                    ..
-                }) = b.7.recv_timeout(Duration::from_millis(100))
-                {
-                    if name == test_name {
+                match b.7.recv_timeout(Duration::from_millis(100)) {
+                    Ok(UiEvent::IncomingFileOffer {
+                        id,
+                        name,
+                        over_limit,
+                        ..
+                    }) if name == test_name => {
+                        assert!(!over_limit, "120 KB cabe en el límite de 25 MB");
+                        b.8.send(Action::RespondFileOffer(id, 0)).unwrap();
+                        accepted = true;
+                    }
+                    Ok(UiEvent::ChatFile {
+                        name,
+                        path,
+                        mine: false,
+                        ..
+                    }) if name == test_name => {
                         received_path = path;
                         break;
                     }
+                    _ => {}
                 }
             }
+            assert!(accepted, "B debe recibir la oferta antes de descargar");
             assert!(
                 !received_path.is_empty(),
                 "B debe recibir el archivo con verificación BLAKE3"
@@ -4386,6 +4533,418 @@ mod tests {
                 "contenido recibido debe coincidir byte a byte"
             );
             let _ = std::fs::remove_file(&received_path);
+        });
+    }
+
+    #[test]
+    fn file_offer_over_limit_and_reject_writes_nothing() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let ka = SecretKey::generate();
+            let kb = SecretKey::generate();
+            let ida = ka.public();
+            let idb = kb.public();
+
+            let make_node = |key: SecretKey, fid: EndpointId, name: &str| {
+                let mut store = Store::default();
+                store.friends.push(Friend {
+                    id: fid.to_string(),
+                    name: name.into(),
+                    volume: 1.0,
+                    muted: false,
+                    fav: false,
+                    last_seen: 0,
+                    selected: true,
+                });
+                let store = Arc::new(Mutex::new(store));
+                let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
+                let recon: Recon = Arc::new(Mutex::new(HashMap::new()));
+                let ctl = Arc::new(Ctl::new(0, 0.0, 0.6));
+                let snd = Snd::shared();
+                let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+                let (act_tx, act_rx) = unbounded_channel();
+                let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
+            };
+
+            let a = make_node(ka, idb, "B");
+            let b = make_node(kb, ida, "A");
+            b.1.lock().unwrap().settings.max_file_mb = 1; // B tiene tope 1 MB
+            let (net_a, rx_a) = Net::start(a.0, a.2.clone()).await.unwrap();
+            let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
+
+            tokio::spawn(run(Ctx {
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6.clone(),
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
+            }));
+            tokio::spawn(run(Ctx {
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6.clone(),
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
+            }));
+
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            a.8.send(Action::CallSelection).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+            b.8.send(Action::Accept).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            // A envía 1.2 MB (supera el límite de 1 MB de B)
+            let payload = vec![0x5Au8; 1_250_000];
+            let conns: Vec<Connection> =
+                a.2.lock()
+                    .unwrap()
+                    .values()
+                    .map(|p| p.conn.clone())
+                    .collect();
+            let cancels: crate::xfer::CancelMap = Arc::new(Mutex::new(HashMap::new()));
+            let test_name = format!("rechazo_qa_{}.bin", std::process::id());
+            crate::xfer::spawn_send_bytes(
+                test_name.clone(),
+                "file".into(),
+                payload,
+                conns,
+                25 * 1024 * 1024,
+                a.6.clone(),
+                cancels,
+            );
+
+            let mut saw_over_limit = false;
+            let mut removed_offer = false;
+            let mut saved_file = false;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                match b.7.recv_timeout(Duration::from_millis(100)) {
+                    Ok(UiEvent::IncomingFileOffer {
+                        id,
+                        name,
+                        over_limit,
+                        ..
+                    }) if name == test_name => {
+                        saw_over_limit = over_limit;
+                        b.8.send(Action::RespondFileOffer(id, 2)).unwrap(); // Rechazar
+                    }
+                    Ok(UiEvent::RemoveFileOffer(_)) => {
+                        removed_offer = true;
+                        break;
+                    }
+                    Ok(UiEvent::ChatFile {
+                        name, mine: false, ..
+                    }) if name == test_name => {
+                        saved_file = true;
+                    }
+                    _ => {}
+                }
+            }
+            assert!(
+                saw_over_limit,
+                "B debe avisar que el archivo supera su límite"
+            );
+            assert!(removed_offer, "la oferta debe desaparecer al rechazar");
+            assert!(!saved_file, "un archivo rechazado NO debe guardarse");
+        });
+    }
+
+    #[test]
+    fn probe_presence_reports_online_and_offline() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let ka = SecretKey::generate();
+            let kb = SecretKey::generate();
+            let kc_offline = SecretKey::generate();
+            let ida = ka.public();
+            let idb = kb.public();
+            let idc = kc_offline.public();
+
+            let make_node = |key: SecretKey, friends: Vec<(EndpointId, &str)>| {
+                let mut store = Store::default();
+                for (fid, name) in friends {
+                    store.friends.push(Friend {
+                        id: fid.to_string(),
+                        name: name.into(),
+                        volume: 1.0,
+                        muted: false,
+                        fav: false,
+                        last_seen: 0,
+                        selected: false,
+                    });
+                }
+                let store = Arc::new(Mutex::new(store));
+                let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
+                let recon: Recon = Arc::new(Mutex::new(HashMap::new()));
+                let ctl = Arc::new(Ctl::new(0, 0.0, 0.6));
+                let snd = Snd::shared();
+                let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+                let (act_tx, act_rx) = unbounded_channel();
+                let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
+            };
+
+            let a = make_node(ka, vec![(idb, "B"), (idc, "Offline")]);
+            let b = make_node(kb, vec![(ida, "A")]);
+            let (net_a, rx_a) = Net::start(a.0, a.2.clone()).await.unwrap();
+            let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
+
+            tokio::spawn(run(Ctx {
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
+            }));
+            tokio::spawn(run(Ctx {
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1,
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
+            }));
+
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            a.8.send(Action::ProbePresence).unwrap();
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut b_online = false;
+            let mut c_offline_seen = false;
+            while Instant::now() < deadline {
+                {
+                    let p = a.11.lock().unwrap();
+                    if p.get(&idb.to_string()).is_some_and(|i| i.online) {
+                        b_online = true;
+                    }
+                    if p.get(&idc.to_string()).is_some_and(|i| !i.online) {
+                        c_offline_seen = true;
+                    }
+                }
+                if b_online && c_offline_seen {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(b_online, "B conectado debe responder P2 y salir en línea");
+            assert!(c_offline_seen, "C apagado debe marcarse como no conectado");
+        });
+    }
+
+    #[test]
+    fn hold_waiting_call_and_reset_settings_behave_cleanly() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let ka = SecretKey::generate();
+            let kb = SecretKey::generate();
+            let kc = SecretKey::generate();
+            let ida = ka.public();
+            let idb = kb.public();
+            let idc = kc.public();
+
+            let make_node = |key: SecretKey, friends: Vec<(EndpointId, &str, bool)>| {
+                let mut store = Store::default();
+                for (fid, name, sel) in friends {
+                    store.friends.push(Friend {
+                        id: fid.to_string(),
+                        name: name.into(),
+                        volume: 1.0,
+                        muted: false,
+                        fav: false,
+                        last_seen: 0,
+                        selected: sel,
+                    });
+                }
+                let store = Arc::new(Mutex::new(store));
+                let peers: Peers = Arc::new(Mutex::new(HashMap::new()));
+                let recon: Recon = Arc::new(Mutex::new(HashMap::new()));
+                let ctl = Arc::new(Ctl::new(0, 0.0, 0.6));
+                let snd = Snd::shared();
+                let (ui_tx, ui_rx) = std::sync::mpsc::channel();
+                let (act_tx, act_rx) = unbounded_channel();
+                let (hot_tx, _hot_rx) = std::sync::mpsc::channel();
+                let probes: crate::friends::Probes = Arc::new(Mutex::new(HashMap::new()));
+                (
+                    key, store, peers, recon, ctl, snd, ui_tx, ui_rx, act_tx, act_rx, hot_tx,
+                    probes,
+                )
+            };
+
+            let a = make_node(ka, vec![(idb, "B", true)]);
+            let b = make_node(kb, vec![(ida, "A", false), (idc, "C", false)]);
+            let c = make_node(kc, vec![(idb, "B", true)]);
+
+            let (net_a, rx_a) = Net::start(a.0, a.2.clone()).await.unwrap();
+            let (net_b, rx_b) = Net::start(b.0, b.2.clone()).await.unwrap();
+            let (net_c, rx_c) = Net::start(c.0, c.2.clone()).await.unwrap();
+
+            tokio::spawn(run(Ctx {
+                net: net_a,
+                net_rx: rx_a,
+                action_rx: a.9,
+                ui: a.6,
+                peers: a.2.clone(),
+                recon: a.3.clone(),
+                store: a.1,
+                ctl: a.4.clone(),
+                snd: a.5,
+                probes: a.11.clone(),
+                hot: a.10,
+                shutdown_done: None,
+            }));
+            tokio::spawn(run(Ctx {
+                net: net_b,
+                net_rx: rx_b,
+                action_rx: b.9,
+                ui: b.6,
+                peers: b.2.clone(),
+                recon: b.3.clone(),
+                store: b.1.clone(),
+                ctl: b.4.clone(),
+                snd: b.5,
+                probes: b.11.clone(),
+                hot: b.10,
+                shutdown_done: None,
+            }));
+            tokio::spawn(run(Ctx {
+                net: net_c,
+                net_rx: rx_c,
+                action_rx: c.9,
+                ui: c.6,
+                peers: c.2.clone(),
+                recon: c.3.clone(),
+                store: c.1,
+                ctl: c.4.clone(),
+                snd: c.5,
+                probes: c.11.clone(),
+                hot: c.10,
+                shutdown_done: None,
+            }));
+
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            a.8.send(Action::CallSelection).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(8);
+            while Instant::now() < deadline {
+                if let Ok(UiEvent::Incoming(true, _, _)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
+                    break;
+                }
+            }
+            b.8.send(Action::Accept).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if a.2.lock().unwrap().contains_key(&idb) && b.2.lock().unwrap().contains_key(&ida)
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+
+            // En espera + PTT toggle abierto
+            b.8.send(Action::ToggleHold).unwrap();
+            b.8.send(Action::PttDown).unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(b.4.hold.load(Ordering::Relaxed));
+            assert!(b.4.ptt.load(Ordering::Relaxed));
+
+            // C llama a B mientras B está en llamada -> aviso de 2ª llamada
+            c.8.send(Action::CallSelection).unwrap();
+            let mut saw_waiting = false;
+            let deadline = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < deadline {
+                if let Ok(UiEvent::WaitingIn(true, name)) =
+                    b.7.recv_timeout(Duration::from_millis(100))
+                {
+                    saw_waiting = name == "C";
+                    break;
+                }
+            }
+            assert!(saw_waiting, "B debe ver el aviso de 2ª llamada de C");
+            b.8.send(Action::RejectWaiting).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(b.2.lock().unwrap().contains_key(&ida), "A↔B sigue viva");
+
+            // Colgar debe limpiar tanto hold como ptt (0.12.6)
+            b.8.send(Action::Hangup).unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            assert!(!b.4.hold.load(Ordering::Relaxed), "hold debe limpiarse");
+            assert!(!b.4.ptt.load(Ordering::Relaxed), "ptt debe limpiarse");
+
+            // Reset de ajustes de audio sincroniza side*, desk* y auto_level (0.12.6)
+            b.8.send(Action::SetSide(true)).unwrap();
+            b.8.send(Action::SetSideVol(1.8)).unwrap();
+            b.8.send(Action::SetDeskMuted(true)).unwrap();
+            b.8.send(Action::SetAutoLevel(false)).unwrap();
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            assert!(b.4.side.load(Ordering::Relaxed));
+            b.8.send(Action::ResetSettings).unwrap();
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!b.4.side.load(Ordering::Relaxed));
+            assert!(!b.4.desk_muted.load(Ordering::Relaxed));
+            assert!(b.4.auto_level.load(Ordering::Relaxed));
         });
     }
 }

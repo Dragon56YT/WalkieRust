@@ -6699,7 +6699,7 @@ dependencies = [
 
 [[package]]
 name = "walkierust"
-version = "0.12.5-beta1"
+version = "0.12.6-beta1"
 dependencies = [
  "anyhow",
  "arboard",

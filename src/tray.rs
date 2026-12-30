@@ -492,8 +492,12 @@ mod win {
                     }
                     CMD_MUTE => {
                         if let Some(ctx) = TRAY_CTX.lock().unwrap().as_ref() {
-                            let was = ctx.ctl.mic_muted.fetch_xor(true, Ordering::Relaxed);
-                            (ctx.on_mute_cue)(!was);
+                            if let Some(tx) = ctx.actions.lock().unwrap().as_ref() {
+                                let _ = tx.send(Action::ToggleMicMute);
+                            } else {
+                                let was = ctx.ctl.mic_muted.fetch_xor(true, Ordering::Relaxed);
+                                (ctx.on_mute_cue)(!was);
+                            }
                         }
                     }
                     CMD_DEAFEN => {

@@ -13,7 +13,7 @@ const SLOT_MASK: usize = SLOTS - 1;
 const MIN: usize = 1; // 10 ms ultra-baja latencia cuando la red va perfecta
 const MAX: usize = 8; // 80 ms
 const SILENCE_GAP_FRAMES: u32 = 25; // 250 ms sin datos = pausa de voz / PTT soltado
-const DRIFT_OVER_FRAMES: u32 = 50; // ~500 ms con exceso sostenido -> recorta 1 muestra
+const DRIFT_OVER_FRAMES: u32 = 30; // ~300 ms con exceso sostenido -> recorta 1 muestra (cero retardo acumulado)
 
 #[derive(Clone, Copy)]
 struct Slot {
@@ -78,7 +78,7 @@ impl Jitter {
             good: 0,
             over: 0,
             trim_one: false,
-            target: 2, // 20 ms inicial (baja latencia)
+            target: 1, // 10 ms inicial: voz inmediata (sube solo si la red pierde paquetes)
             cuts: 0,
             plc_frames: 0,
             fec_frames: 0,
@@ -88,6 +88,12 @@ impl Jitter {
 
     pub fn buffered_frames_pub(&self) -> usize {
         self.buffered
+    }
+
+    /// `true` si no hay audio reproduciéndose ni en cola (evita iterar 480 muestras en vano).
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        !self.playing && self.buffered == 0 && self.cur_pos >= self.cur_len
     }
 
     /// Señaliza fin de frase (el emisor soltó PTT o calló por voz).
@@ -228,8 +234,8 @@ impl Jitter {
             self.next = self.next.wrapping_add(1);
         }
 
-        // ~5 s sin cortes (500 tramas de 10 ms): reducir margen poco a poco.
-        if self.good >= 500 {
+        // ~3 s sin cortes (300 tramas de 10 ms): volver rápido a 10 ms.
+        if self.good >= 300 {
             self.target = self.target.saturating_sub(1).max(MIN);
             self.good = 0;
         }

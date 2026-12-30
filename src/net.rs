@@ -6,7 +6,7 @@ use crate::log;
 pub use crate::protocol::{
     chat_bytes, decode_audio, decode_audio_end, decode_chat, decode_desk, decode_desk_end,
     decode_ping, decode_pong, encode_ping, encode_pong, parse_hello, Hello, ALPN, AUDIO, AUDIO_END,
-    CHAT, DESK_AUDIO, DESK_AUDIO_END, FILE, PING, PONG, VIDEO_CAMERA, VIDEO_SCREEN,
+    CHAT, DESK_AUDIO, DESK_AUDIO_END, FILE, PING, PONG, VIDEO_CAMERA, VIDEO_SCREEN, VIDEO_STOP,
 };
 use crate::state::Peers;
 use anyhow::Result;
@@ -70,12 +70,12 @@ pub struct Net {
 
 impl Net {
     pub async fn start(key: SecretKey, peers: Peers) -> Result<(Net, UnboundedReceiver<NetEvent>)> {
-        // Perfil QUIC ultra-baja latencia y baja RAM (-1.8 MB/conexión aprox. vs defaults de 100 Mbps).
+        // Perfil QUIC ultra-baja latencia y alta fluidez en voz y vídeo.
         let mut qcfg_builder = QuicTransportConfig::builder()
-            .initial_rtt(Duration::from_millis(20))
-            .keep_alive_interval(Duration::from_secs(5))
-            .datagram_receive_buffer_size(Some(64 * 1024))
-            .datagram_send_buffer_size(64 * 1024)
+            .initial_rtt(Duration::from_millis(10))
+            .keep_alive_interval(Duration::from_secs(3))
+            .datagram_receive_buffer_size(Some(256 * 1024))
+            .datagram_send_buffer_size(256 * 1024)
             .stream_receive_window(VarInt::from_u32(256 * 1024))
             .receive_window(VarInt::from_u32(512 * 1024))
             .allow_spin(false);
@@ -253,7 +253,7 @@ impl Net {
                             let mut st = err_state.lock().unwrap();
                             match &mut *st {
                                 Some((prev, at, count))
-                                    if *prev == msg && at.elapsed() < Duration::from_secs(20) =>
+                                    if *prev == msg && at.elapsed() < Duration::from_secs(60) =>
                                 {
                                     *count += 1;
                                 }
@@ -375,6 +375,9 @@ fn handle_datagram(p: &Bytes, id: EndpointId, conn: &Connection, peers: &Peers) 
         Some(&VIDEO_SCREEN) | Some(&VIDEO_CAMERA) => {
             crate::video::rx_datagram(p, peers, id);
         }
+        Some(&VIDEO_STOP) => {
+            crate::video::rx_stop(p, peers, id);
+        }
         // Beta 0.11 · Fase 5: audio de escritorio — jitter PROPIO por
         // participante, independiente del de voz (§1.5).
         Some(&DESK_AUDIO) => {
@@ -493,10 +496,10 @@ pub fn voice_thread(peers: Peers, ctl: Arc<Ctl>, rx: StdReceiver<AudioPkt>) {
     }
 }
 
-/// Ping cada 2 s (lleva en el PONG el contador de tramas recibidas, 0 paquetes extra).
+/// Ping cada 1 s (13 B/s: detecta ruta directa y pérdida el doble de rápido).
 pub fn ping_loop(peers: Peers) {
     tokio::spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_secs(2));
+        let mut timer = tokio::time::interval(Duration::from_secs(1));
         loop {
             timer.tick().await;
             let raw = encode_ping(epoch_us());

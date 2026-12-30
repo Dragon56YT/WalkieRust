@@ -164,8 +164,20 @@ pub fn sign_file(path: &str, version: &str) -> Result<(), String> {
     std::fs::write(format!("{path}.sig"), sig).map_err(|e| e.to_string())
 }
 
+/// Estado visible para la interfaz mientras descarga/verifica una actualización.
+static STATUS: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn status_text() -> Option<String> {
+    STATUS.lock().unwrap().clone()
+}
+
+fn set_status(msg: Option<String>) {
+    *STATUS.lock().unwrap() = msg;
+}
+
 /// Descarga junto al `.exe` y verifica la firma. Devuelve el archivo listo.
 fn download(rel: &Release) -> Option<PathBuf> {
+    set_status(Some(format!("Descargando actualización {}…", rel.version)));
     let new = std::env::current_exe().ok()?.with_extension("new");
     let path = new.to_str()?;
     let fetch = |extra: &[&str], url: &str| {
@@ -186,12 +198,15 @@ fn download(rel: &Release) -> Option<PathBuf> {
     };
     let signature = fetch(&[], &rel.sig_url)?;
     fetch(&["-o", path], &rel.url)?;
+    set_status(Some(format!("Verificando firma de {}…", rel.version)));
     let exe = std::fs::read(&new).ok()?;
     if !verify(PUBLIC_KEY, &rel.version, &exe, &signature) {
         crate::log::error("actualización: la firma no es válida");
         let _ = std::fs::remove_file(&new);
+        set_status(None);
         return None;
     }
+    set_status(None);
     Some(new)
 }
 
@@ -224,6 +239,7 @@ pub fn start() {
 fn search() -> bool {
     let Some(rel) = check() else { return false };
     let Some(file) = download(&rel) else {
+        set_status(None);
         return false;
     };
     *READY.lock().unwrap() = Some((rel.version, file));

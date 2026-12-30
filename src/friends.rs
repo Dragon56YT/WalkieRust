@@ -533,27 +533,33 @@ pub const SETTINGS_SECTIONS: [&str; 7] = [
     "diagnostico copia informe exportar importar restablecer",
 ];
 
-/// ¿Qué secciones de Ajustes encajan con la búsqueda? (minúsculas, sin acentos
-/// en las palabras clave). Una sección encaja si alguna palabra clave contiene
-/// la consulta o la consulta contiene a la palabra clave.
-pub fn settings_sections(query: &str) -> [bool; 7] {
-    let q: String = query
-        .trim()
+fn normalize_search(s: &str) -> String {
+    s.trim()
         .to_lowercase()
         .chars()
-        .filter(|c| c.is_alphanumeric() || *c == ' ')
-        .collect::<String>()
-        .replace(['á', 'é', 'í', 'ó', 'ú'], "")
-        .replace('ñ', "n");
+        .filter_map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' => Some('a'),
+            'é' | 'è' | 'ë' | 'ê' => Some('e'),
+            'í' | 'ì' | 'ï' | 'î' => Some('i'),
+            'ó' | 'ò' | 'ö' | 'ô' => Some('o'),
+            'ú' | 'ù' | 'ü' | 'û' => Some('u'),
+            'ñ' => Some('n'),
+            c if c.is_alphanumeric() || c == ' ' => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// ¿Qué secciones de Ajustes encajan con la búsqueda? (minúsculas y sin acentos).
+/// Una sección encaja si alguna palabra clave contiene la consulta o viceversa.
+pub fn settings_sections(query: &str) -> [bool; 7] {
+    let q = normalize_search(query);
     if q.is_empty() {
         return [true; 7];
     }
     let mut out = [false; 7];
     for (i, keys) in SETTINGS_SECTIONS.iter().enumerate() {
-        // normalizar keywords igual que la consulta
-        let norm: String = keys
-            .replace(['á', 'é', 'í', 'ó', 'ú'], "")
-            .replace('ñ', "n");
+        let norm = normalize_search(keys);
         if norm
             .split_whitespace()
             .any(|k| k.contains(&q) || q.contains(k))
@@ -989,5 +995,13 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&dst);
+    }
+
+    #[test]
+    fn settings_search_normalizes_accents() {
+        assert!(settings_sections("micrófono")[1]);
+        assert!(settings_sections("MICRÓFONO")[1]);
+        assert!(settings_sections("diagnóstico")[6]);
+        assert!(settings_sections("tamaño")[4]);
     }
 }

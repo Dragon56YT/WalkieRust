@@ -191,15 +191,23 @@ pub fn list_cameras() -> Vec<CamInfo> {
     platform::list_cameras()
 }
 
-/// Escala un frame RGB8 a como mucho `max_w × max_h` con filtro de caja
-/// (función pura: la usan captura, cámara y tests).
+/// Escala un frame RGB8 moviendo su búfer si ya cabe (cero copias).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn downscale_into(frame: CapFrame, max_w: u32, max_h: u32) -> CapFrame {
+    if frame.w == 0 || frame.h == 0 || (frame.w <= max_w && frame.h <= max_h) {
+        return frame;
+    }
+    downscale(&frame, max_w, max_h)
+}
+
+/// Escala un frame RGB8 a como mucho `max_w × max_h` con muestreo rápido por
+/// enteros (mucho más ligero en CPU que el filtro de caja en coma flotante,
+/// ideal para portátiles). Nunca amplía hacia arriba.
 #[cfg_attr(not(windows), allow(dead_code))] // el carril GDI de Windows la usa en vivo
 pub fn downscale(frame: &CapFrame, max_w: u32, max_h: u32) -> CapFrame {
     let (w, h) = (frame.w, frame.h);
     if w == 0 || h == 0 || (w <= max_w && h <= max_h) {
-        let mut f = frame.clone();
-        f.t_us = frame.t_us;
-        return f;
+        return frame.clone();
     }
     let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
     if scale >= 1.0 {
@@ -207,25 +215,25 @@ pub fn downscale(frame: &CapFrame, max_w: u32, max_h: u32) -> CapFrame {
     }
     let nw = ((w as f64 * scale).round() as u32).max(1);
     let nh = ((h as f64 * scale).round() as u32).max(1);
-    let mut out = vec![0u8; (nw * nh * 3) as usize];
-    // separable: primero horizontal, luego vertical (calidad/velocidad razonable)
-    let mut tmp = vec![0u8; (nw * h * 3) as usize];
-    for y in 0..h {
-        let src = &frame.rgb[(y * w * 3) as usize..][..(w * 3) as usize];
-        let dst = &mut tmp[(y * nw * 3) as usize..][..(nw * 3) as usize];
-        box_h(src, w, nw, dst);
+    let uw = w as usize;
+    let unw = nw as usize;
+    let unh = nh as usize;
+    let mut out = vec![0u8; unw * unh * 3];
+    // Precalcular índices X en punto fijo (1 vez por frame en lugar de por píxel)
+    let mut x_map = Vec::with_capacity(unw);
+    for ox in 0..unw {
+        let sx = ((ox as u64 * w as u64) / nw as u64) as usize;
+        x_map.push(sx.min(uw - 1) * 3);
     }
-    for yy in 0..nh {
-        let dst = &mut out[(yy * nw * 3) as usize..][..(nw * 3) as usize];
-        let acc_top = ((yy as f64 / scale).floor() as u32).min(h - 1);
-        let acc_bot = (((yy + 1) as f64 / scale).ceil() as u32).clamp(acc_top + 1, h);
-        let rows = acc_bot - acc_top;
-        for x in 0..(nw * 3) as usize {
-            let mut sum = 0u32;
-            for r in 0..rows {
-                sum += tmp[((acc_top + r) * nw * 3) as usize + x] as u32;
-            }
-            dst[x] = (sum / rows) as u8;
+    for oy in 0..unh {
+        let sy = (((oy as u64 * h as u64) / nh as u64) as usize).min(h as usize - 1);
+        let src_row = &frame.rgb[sy * uw * 3..];
+        let dst_row = &mut out[oy * unw * 3..(oy + 1) * unw * 3];
+        for (ox, &sx3) in x_map.iter().enumerate() {
+            let d = ox * 3;
+            dst_row[d] = src_row[sx3];
+            dst_row[d + 1] = src_row[sx3 + 1];
+            dst_row[d + 2] = src_row[sx3 + 2];
         }
     }
     CapFrame {
@@ -233,28 +241,6 @@ pub fn downscale(frame: &CapFrame, max_w: u32, max_h: u32) -> CapFrame {
         h: nh,
         rgb: out,
         t_us: frame.t_us,
-    }
-}
-
-/// Un paso horizontal de filtro de caja para una fila RGB8.
-#[cfg_attr(not(windows), allow(dead_code))] // `downscale` la usa
-fn box_h(src: &[u8], in_w: u32, out_w: u32, dst: &mut [u8]) {
-    let scale = out_w as f64 / in_w as f64;
-    for ox in 0..out_w {
-        let a = ((ox as f64 / scale).floor() as u32).min(in_w - 1);
-        let b = (((ox + 1) as f64 / scale).ceil() as u32).clamp(a + 1, in_w);
-        let n = b - a;
-        let mut r = 0u32;
-        let mut g = 0u32;
-        let mut bl = 0u32;
-        for i in a..b {
-            r += src[(i * 3) as usize] as u32;
-            g += src[(i * 3 + 1) as usize] as u32;
-            bl += src[(i * 3 + 2) as usize] as u32;
-        }
-        dst[(ox * 3) as usize] = (r / n) as u8;
-        dst[(ox * 3 + 1) as usize] = (g / n) as u8;
-        dst[(ox * 3 + 2) as usize] = (bl / n) as u8;
     }
 }
 
@@ -500,7 +486,7 @@ mod platform {
         fn GetWindowThreadProcessId(hwnd: usize, pid: *mut u32) -> u32;
         fn GetWindowLongW(hwnd: usize, index: i32) -> isize;
     }
-    const GWL_EXSTYLE: i32 = -16;
+    const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
     const WDA_NONE: u32 = 0x0;
     const WDA_MONITOR: u32 = 0x1;
@@ -580,6 +566,9 @@ mod platform {
         old: usize,
         w: i32,
         h: i32,
+        raw: Vec<u8>,
+        x_map: Vec<usize>,
+        map_dst_w: u32,
     }
 
     impl GdiCap {
@@ -608,6 +597,9 @@ mod platform {
                     old,
                     w,
                     h,
+                    raw: vec![0u8; (w as usize) * (h as usize) * 4],
+                    x_map: Vec::new(),
+                    map_dst_w: 0,
                 })
             }
         }
@@ -627,11 +619,26 @@ mod platform {
                 ) != 0
             }
         }
-        /// Lee el bitmap como BGRA top-down y lo convierte a RGB8.
-        fn read_rgb(&self) -> Option<Vec<u8>> {
+        /// Captura, escala y convierte BGRA → RGB8 en UNA sola pasada
+        /// reutilizando el búfer BGRA interno (~14 MB menos de alloc/frame en 1080p).
+        fn snapshot_scaled(
+            &mut self,
+            src: isize,
+            sx: i32,
+            sy: i32,
+            max_w: u32,
+            max_h: u32,
+            t0: Instant,
+        ) -> Option<CapFrame> {
+            if !self.blt(src, sx, sy) {
+                return None;
+            }
             let w = self.w as usize;
             let h = self.h as usize;
-            let mut raw = vec![0u8; w * h * 4];
+            let need = w * h * 4;
+            if self.raw.len() != need {
+                self.raw.resize(need, 0);
+            }
             let mut bmi = BITMAPINFOHEADER {
                 size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                 width: self.w,
@@ -651,7 +658,7 @@ mod platform {
                     self.bmp,
                     0,
                     self.h as u32,
-                    raw.as_mut_ptr(),
+                    self.raw.as_mut_ptr(),
                     &mut bmi,
                     0, // DIB_RGB_COLORS
                 )
@@ -659,24 +666,57 @@ mod platform {
             if ok == 0 {
                 return None;
             }
-            let mut rgb = Vec::with_capacity(w * h * 3);
-            for px in raw.as_chunks::<4>().0 {
-                rgb.push(px[2]); // R (BGRA → RGB)
-                rgb.push(px[1]); // G
-                rgb.push(px[0]); // B
+            let (nw, nh) = if w as u32 <= max_w && h as u32 <= max_h {
+                (w as u32, h as u32)
+            } else {
+                let scale = (max_w as f64 / w as f64).min(max_h as f64 / h as f64);
+                (
+                    ((w as f64 * scale).round() as u32).max(1),
+                    ((h as f64 * scale).round() as u32).max(1),
+                )
+            };
+            let unw = nw as usize;
+            let unh = nh as usize;
+            let mut rgb = vec![0u8; unw * unh * 3];
+            if nw == w as u32 && nh == h as u32 {
+                for (px, dst) in self
+                    .raw
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(rgb.chunks_exact_mut(3))
+                {
+                    dst[0] = px[2];
+                    dst[1] = px[1];
+                    dst[2] = px[0];
+                }
+            } else {
+                if self.map_dst_w != nw || self.x_map.len() != unw {
+                    self.x_map.clear();
+                    self.x_map.reserve(unw);
+                    for ox in 0..unw {
+                        let sx_i = ((ox as u64 * w as u64) / nw as u64) as usize;
+                        self.x_map.push(sx_i.min(w - 1) * 4);
+                    }
+                    self.map_dst_w = nw;
+                }
+                for oy in 0..unh {
+                    let sy_i = (((oy as u64 * h as u64) / nh as u64) as usize).min(h - 1);
+                    let src_row = &self.raw[sy_i * w * 4..];
+                    let dst_row = &mut rgb[oy * unw * 3..(oy + 1) * unw * 3];
+                    for (ox, &sx4) in self.x_map.iter().enumerate() {
+                        let d = ox * 3;
+                        dst_row[d] = src_row[sx4 + 2];
+                        dst_row[d + 1] = src_row[sx4 + 1];
+                        dst_row[d + 2] = src_row[sx4];
+                    }
+                }
             }
-            Some(rgb)
-        }
-        fn snapshot(&self, src: isize, sx: i32, sy: i32) -> Option<CapFrame> {
-            if !self.blt(src, sx, sy) {
-                return None;
-            }
-            let rgb = self.read_rgb()?;
             Some(CapFrame {
-                w: self.w as u32,
-                h: self.h as u32,
+                w: nw,
+                h: nh,
                 rgb,
-                t_us: std::time::Instant::now().elapsed().as_micros() as u64,
+                t_us: t0.elapsed().as_micros() as u64,
             })
         }
     }
@@ -738,14 +778,15 @@ mod platform {
                 unreachable!("el patrón de prueba no pasa por la plataforma")
             }
         };
-        let cap =
+        let mut cap =
             GdiCap::new(w, h).ok_or_else(|| anyhow::anyhow!("no pude crear el contexto GDI"))?;
         let period_clamped = period.max(Duration::from_millis(15));
         let _ = std::thread::Builder::new()
             .name("cap-gdi".into())
             .stack_size(384 * 1024)
             .spawn(move || {
-                let mut next = Instant::now();
+                let t0 = Instant::now();
+                let mut next = t0;
                 loop {
                     if ctl.stopped() {
                         return;
@@ -767,7 +808,7 @@ mod platform {
                         None => (unsafe { GetDC(0) }, sx, sy),
                     };
                     let got = if src != 0 {
-                        cap.snapshot(src, ox, oy)
+                        cap.snapshot_scaled(src, ox, oy, max_w, max_h, t0)
                     } else {
                         None
                     };
@@ -780,10 +821,9 @@ mod platform {
                             }
                         }
                     }
-                    if let Some(frame) = got {
+                    if let Some(small) = got {
                         ctl.frames
                             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let small = downscale(&frame, max_w, max_h);
                         // cola acotada (2): si el codificador va tarde, el frame
                         // se pierde aquí — no se acumula retardo (§arquitectura).
                         let _ = tx.try_send(small);

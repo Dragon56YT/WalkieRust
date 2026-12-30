@@ -63,6 +63,10 @@ pub enum Action {
     SendClipboardImage,
     PickAndSendFile,
     CancelTransfer(u64),
+    RespondFileOffer(u64, u8), // id, 0=Guardar, 1=Guardar como…, 2=Rechazar
+    OpenFile(String),
+    SaveFileAs(String, String), // ruta actual, nombre sugerido
+    PreviewImage(String),
     OpenDownloadsFolder,
     // Beta 4: interfaz MAREA, bandeja, overlay y comodidad
     MuteAllPeers(bool),
@@ -155,6 +159,21 @@ pub enum UiEvent {
         done: bool,
         failed: bool,
         incoming: bool,
+    },
+    IncomingFileOffer {
+        id: u64,
+        from: String,
+        name: String,
+        size_txt: String,
+        kind: String,
+        over_limit: bool,
+    },
+    RemoveFileOffer(u64),
+    ImagePreview {
+        name: String,
+        w: u32,
+        h: u32,
+        rgb: Vec<u8>,
     },
     ChatFile {
         from: String,

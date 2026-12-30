@@ -1,6 +1,6 @@
 [package]
 name = "walkierust"
-version = "0.12.5-beta1"
+version = "0.12.6-beta1"
 edition = "2021"
 authors = ["Dragon56YT"]
 license-file = "LICENSE"
@@ -43,6 +43,21 @@ strip = true
 opt-level = "s"
 codegen-units = 1
 
-# El dibujo por software va optimizado a velocidad: la interfaz responde antes.
+# Los caminos calientes de UI, audio y vídeo van optimizados a velocidad (menos CPU).
 [profile.release.package.i-slint-renderer-software]
+opt-level = 3
+
+[profile.release.package.rusty-opus]
+opt-level = 3
+
+[profile.release.package.sonora]
+opt-level = 3
+
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.zune-jpeg]
+opt-level = 3
+
+[profile.release.package.png]
 opt-level = 3

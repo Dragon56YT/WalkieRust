@@ -1,17 +1,44 @@
-# WalkieRust (v0.11.0-beta2): guía técnica para cualquier IA
+# WalkieRust (`v0.12.6-beta1`): guía técnica para cualquier IA
 
-> Este archivo está escrito para las IAs que desarrollan el proyecto.
-> El seguimiento legible para Alejandro está en `PROGRESO.md` (mantener ambos sincronizados).
+> Este archivo es el **documento técnico para las IAs y desarrolladores**.
+> `PROGRESO.md` es un resumen **no técnico** para Alejandro — mantener ambos claros y separados (no volcar changelogs internos ni listas de archivos en `PROGRESO.md`).
 
-> **FASE ACTUAL (Beta 0.11 · `v0.11.0-beta2`): Multimedia & Diagnostics — LAS 7 FASES HECHAS, lista para probar en Windows real.** Alejandro
-> descongeló la Beta 0.10 (26/12/2026, «arrancamos 0.11») y entregó la especificación completa de la
-> Beta 0.11 (transcrita íntegra en «BETA 0.11 — ESPECIFICACIÓN COMPLETA», abajo). El desarrollo fue
-> POR FASES, en el orden que Alejandro fijó (nada simultáneo): **Fase 1 · Debug Mode Foundation HECHA** (reutilizar `diag.rs`, conectar métricas, panel de diagnóstico, coste 0 apagado) → 2 Mic
-> Sidetone → 3 Captura de pantalla y cámara → 4 transporte de vídeo → 5 audio del escritorio →
-> 6 integración y estrés → 7 pulido final. La Beta 0.10 quedó CERRADA (auditoría + caza de bugs en
-> `AUDITORIA.md` / `BUG_HUNT.md`). Las reglas de ingeniería siguen vigentes: modificación controlada
-> (nada de reescrituras totales), sin dependencias nuevas sin justificar, sin reset/checkout/commit/push
-> sin orden expresa, y los dos átomos (RAM baja + latencia baja) por delante de todo.
+> **ESTADO ACTUAL (`v0.12.6-beta1`, 30/12/2026):**
+> - **Base multimedia y QoL completa** (voz Opus 48 kHz + AEC3/NS/Leveler + salas `walkie://` + overlay Win32 + bandeja + auto-actualización firmada + captura pantalla/ventana/región + cámara MF + H.264 MF con fallback JPEG + WASAPI process loopback + Modo Debug + transferencia P2P hasta 1 GB con oferta aceptar/guardar/rechazar + visor de imagen).
+> - **Fixes QA `0.12.5` + 2ª pasada de bugs confirmados (`0.12.6-beta1`):**
+>   - `capture.rs`: fix `t_us = 0` en GDI, downscale entero rápido.
+>   - `video.rs` / `h264_mf.rs`: `VIDEO_STOP` inmediato, `frame_id` global monotónico, recuperación `Asm`, reset de keyframe al entrar par tardío, `Drop` limpio en Encoder/Decoder, caché SPS/PPS, `HAVE_OUTPUT` drena `while self.collect(out)? {}`.
+>   - `camera_mf.rs`: `RGB32`/`NV12`/`YUY2` + búfer contiguo, warm-up y error real a UI.
+>   - `loopback.rs`: process loopback excluyendo WalkieRust (Win10 20348+ / Win11), fix `BUFFER_SILENT = 0x2` (`AUDCLNT_BUFFERFLAGS_SILENT`), `ch_release` movido tras `recv_timeout`, seguimiento de salida en respaldo.
+>   - `overlay.rs`: fix `monitor_work_area` (`rc_work` `(x,y,w,h)`), tope altura `.min(240)`.
+>   - `xfer.rs`: chunks 64 KB sin `sleep(2ms)` por paquete (cede cada 4 chunks; prioridad QUIC `-10` de voz), progreso ~200 eventos, límite hasta 1 GB.
+>   - `friends.rs`: buscador de Ajustes normaliza tildes sin borrar vocales (con test de regresión).
+>   - `deeplink.rs`: `bring_front()` detecta también `"WalkieRust — EN LLAMADA"`, usa `SW_SHOW` + `SW_RESTORE`.
+>   - `call.rs` / `ui.rs` / `hotkeys.rs` / `tray.rs`: patrón de prueba `kind: 3`, `eq_row` compara `cam`/`cam_hidden`, ocultar cámara despierta `video-ui`, `end_call`/`shutdown` resetean `ctl.ptt`, `ResetSettings`/`reset_category(0)` sincronizan `side*`/`desk*`/`auto_level`, `SetDevices` refresca sliders, `tray`/`hotkeys` persisten `last_mic_muted`, `HWND` sin `.max(0)`, `share_sel`/`fi` acotados, `chat_cleared` limpia ofertas/preview.
+>   - `update.rs`: aviso visible de descarga/verificación y modal de instalación antes de reiniciar.
+> - **Sistema de QA automatizado (`qa/run_qa.py` + `.github/workflows/qa.yml`):**
+>   - Este PC no tiene `link.exe`, así que `cargo test`, `cargo clippy` y `cargo build --release` corren en GitHub Actions (`windows-latest`, ejecución manual `workflow_dispatch`). En local solo `cargo fmt` y `cargo check --offline --all-targets`.
+>   - `qa/run_qa.py` (stdlib Python + Win32 `PrintWindow`/`BitBlt` + PNG encoder propio) mapea `cargo test` a la checklist `1.1`–`9.5`, prueba el `.exe` real (arranque, guía inicial, persistencia, instancia única, RAM/CPU abierta y minimizada) y toma 6 capturas PNG (`01_wizard`..`06_sala_llamada`).
+>   - Nuevos tests: `file_offer_over_limit_and_reject_writes_nothing`, `probe_presence_reports_online_and_offline`, `hold_waiting_call_and_reset_settings_behave_cleanly` (`src/call.rs`), `video_stop_y_reinicio_3x_sin_quedar_en_negro` (`src/video.rs`), `file_transfer_over_iroh_verifies_blake3` actualizado a `RespondFileOffer`.
+> - **Rediseño modular de UI (`30/12/2026`):**
+>   - `ui/` dividido en módulos Slint (`ui/theme.slint`, `ui/components.slint`, `ui/debug.slint`, `ui/app.slint`) manteniendo el **100 % del contrato Rust** (`renderer-software` puro, sin sombras/blur/animaciones infinitas).
+>   - Pantalla de llamada simplificada: dock inferior único (Micro, Sonido, Pantalla, Cámara, **Más `⋯`**, Colgar) + popover secundario (`Audio del PC`, `En espera`, `Silenciar sala`, `Dispositivos`, `Compacto`) y menú `⋯` por participante.
+> - **Pasada de optimización extrema RAM/CPU/fluidez (`30/12/2026`):**
+>   - `capture.rs`: `GdiCap::snapshot_scaled()` reutiliza el búfer BGRA y `x_map`, convierte y escala en **1 sola pasada** (elimina ~14,5 MB/frame de churn en 1080p); `downscale_into()` sin clon si ya cabe (`camera_mf.rs`).
+>   - `video.rs`: `encode_jpeg()` sin clonar RGB; `Asm` reescrito a búfer plano único (`buf`/`lens`/`got`, 0 allocs/fragmento y liberación en `reset()`); `PeerVideoLane` y `RxFrame` pasan a `Arc<[u8]>` (8 B en vez de 6,2 MB al clonar a `video-ui`); `decode_loop` hace `shrink_to_fit` en `DECODE_Q` tras 10 s sin vídeo; `send_loop` reutiliza `peer_ids`/`conns`.
+>   - `ui.rs`: `tile_of()` usa `SharedPixelBuffer::clone_from_slice` (1 `memcpy` en vez de bucle `get(i*3)` por píxel); caché `VIDEO_IMG_CACHE` por `(id, lane, gen)` para no reconstruir tiles sin cambios; coalescing ~30 fps en `video-ui`; `trim_working_set()` al parar vídeo y al colgar; `sleep_until_change` a pasos de 50 ms (3,3× menos despertares en reposo); overlay sin locks de `store_q`/`overlay::update` cuando está apagado.
+>   - `yuv.rs`: `rgb_to_nv12` en bloques 2×2 con `split_at_mut` y `nv12_to_rgb` por pares de píxeles directos.
+>   - `audio.rs` / `jitter.rs`: `Jitter::is_idle()` omite el bucle de 480 muestras/par cuando no hay audio de escritorio; `mixer()` fusiona voz+escritorio en 1 solo `peers.lock()`; sueño ocioso en `sender`/`mixer` de 50 → 120 ms.
+>   - `main.rs`: `deeplink::register_protocol()` movido al hilo `enlaces` (no bloquea el arranque); Tokio `new_current_thread()` (1 hilo menos).
+>   - `Cargo.toml`: `opt-level = 3` en `rusty-opus`, `sonora`, `image`, `zune-jpeg`, `png` manteniendo `opt-level = "s"` global.
+> - **Pasada de latencia, ping y calidad de red (`30/12/2026`):**
+>   - `jitter.rs`: arranque directo en `target: 1` (10 ms), bajada `good` de 500 → 300 tramas (3 s) y `DRIFT_OVER_FRAMES` de 50 → 30 (300 ms).
+>   - `audio.rs`: Opus 48 kHz mono subido de 48 → **64 kbps** (`complexity = 5`, FEC + DTX, sigue holgado dentro de `MAX_OPUS_BYTES = 256`).
+>   - `net.rs`: `initial_rtt = 10 ms`, `keep_alive_interval = 3 s` (mantiene hole-punching directo), búfers datagrama `64 KB → 256 KB` (cero descartes UDP en ráfagas 1080p/60 fps) y `ping_loop` a `1 s` (13 B/s).
+>   - `video.rs`: `BURST` de `16 → 32` KB (keyframes 2× más rápidos), bitrate H.264 `w*h*fps*q/520` con techo `12 Mbps`, cola H.264 limitada a `< 2` frames (adiós retardo acumulado de 133 ms). Wire-safe: `VIDEO_FRAG_PAYLOAD` se mantiene en `1000` B para compatibilidad.
+>   - `h264_mf.rs`: `event()` hace 3 `yield_now()` antes de `sleep(1ms)` para respuestas sub-ms en encoders HW.
+>   - `ui.rs`: coalescing de `video-ui` a `16 ms` (~60 fps máx.) apoyado en `memcpy` + caché por `gen`.
+> - **Pendiente:** ejecutar `qa` en GitHub Actions para medir RAM/CPU reales y revisar capturas, y validar en Windows real con 2 PCs. Nunca commitear ni pushear sin orden expresa. Nunca tocar `WalkieRust-v0.12.4.exe`.
 
 ## PRIORIDAD ABSOLUTA (GRABADA A FUEGO — los dos átomos de WalkieRust)
 Esta app nace porque **Discord consume una barbaridad de RAM y tiene demasiada latencia**. Toda decisión técnica se juzga primero por estos dos átomos:

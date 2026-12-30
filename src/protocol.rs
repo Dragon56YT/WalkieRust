@@ -28,6 +28,7 @@ pub const VIDEO_SCREEN: u8 = 6; // [6, lane 0, frame u16, frag u16, total u16, j
 pub const VIDEO_CAMERA: u8 = 7; // [7, lane 1, mismo formato]
 pub const DESK_AUDIO: u8 = 8; // [8, seq u32 LE, opus...] (loopback de escritorio)
 pub const DESK_AUDIO_END: u8 = 9; // [9, last_seq u32 LE] fin de frase del escritorio
+pub const VIDEO_STOP: u8 = 10; // [10, lane u8] fin inmediato de pantalla o cámara
 /// Cabecera del fragmento de vídeo: kind + lane + frame + frag + total = 8 B.
 pub const VIDEO_FRAG_HDR: usize = 8;
 /// Carga útil por fragmento: holgada bajo el MTU de QUIC (~1200 B) y los
@@ -105,6 +106,23 @@ pub fn decode_video_frag(p: &[u8]) -> Option<(u8, u16, u16, u16, &[u8])> {
         return None;
     }
     Some((lane as u8, frame, idx, total, &p[8..]))
+}
+
+/// Señal de fin inmediato de vídeo (pantalla o cámara): `[10, lane]`.
+pub fn encode_video_stop(lane: Lane) -> [u8; 2] {
+    [VIDEO_STOP, lane as u8]
+}
+
+pub fn decode_video_stop(p: &[u8]) -> Option<Lane> {
+    if p.len() == 2 && p[0] == VIDEO_STOP {
+        match p[1] {
+            0 => Some(Lane::Screen),
+            1 => Some(Lane::Camera),
+            _ => None,
+        }
+    } else {
+        None
+    }
 }
 
 /// Codifica audio de escritorio en el mismo formato que la voz pero con kind 8.

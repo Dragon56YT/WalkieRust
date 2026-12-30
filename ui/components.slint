@@ -1,0 +1,809 @@
+// WalkieRust · Componentes base reutilizables (CABINA v2).
+// Todos 100 % compatibles con renderer-software (sin blurs/sombras ni animaciones infinitas).
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+
+// Centrado vertical dentro de HorizontalLayout.
+export component VC inherits VerticalLayout {
+    alignment: center;
+}
+
+// Icono vectorial SVG de 24×24 (línea limpia, sin emojis dependientes del SO).
+export component SvgIcon inherits Path {
+    in property <string> d: "";
+    in property <color> tint: Theme.dim;
+    in property <length> sw: 1.75px;
+    in property <bool> filled: false;
+    width: 18px;
+    height: 18px;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: root.d;
+    stroke: root.filled ? #00000000 : root.tint;
+    stroke-width: root.sw;
+    fill: root.filled ? root.tint : #00000000;
+}
+
+// Punto indicador LED limpio.
+export component Led inherits Rectangle {
+    in property <color> c-on: Theme.accent;
+    in property <color> c-off: Theme.line-2;
+    in property <bool> lit: true;
+    in property <length> d: 8px;
+    in property <bool> halo: false;
+    width: root.halo ? root.d + 6px : root.d;
+    height: self.width;
+    border-radius: self.width / 2;
+    background: #00000000;
+    if root.halo: Rectangle {
+        x: 0px; y: 0px;
+        width: parent.width; height: parent.height;
+        border-radius: self.width / 2;
+        background: root.lit ? #00000099 : #00000000;
+    }
+    Rectangle {
+        x: root.halo ? 3px : 0px;
+        y: root.halo ? 3px : 0px;
+        width: root.d; height: root.d;
+        border-radius: root.d / 2;
+        background: root.lit ? root.c-on : root.c-off;
+    }
+}
+
+// Etiqueta pill discreta (EN LÍNEA, HOST, SOLO, PTT…).
+export component Chip inherits Rectangle {
+    in property <string> text: "";
+    in property <color> tint: Theme.accent;
+    in property <color> back: Theme.accent-soft;
+    in property <color> edge: Theme.accent-edge;
+    in property <bool> dot: false;
+    height: 18px;
+    border-radius: 9px;
+    background: root.back;
+    border-width: 1px;
+    border-color: root.edge;
+    HorizontalLayout {
+        padding-left: root.dot ? 6px : 7px;
+        padding-right: 7px;
+        spacing: 4px;
+        if root.dot: VC {
+            width: 5px;
+            Rectangle { width: 5px; height: 5px; border-radius: 2.5px; background: root.tint; }
+        }
+        Text {
+            text: root.text;
+            color: root.tint;
+            font-size: 9px;
+            font-weight: 800;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+    }
+}
+
+// Botón principal refinado (admite icono SVG opcional).
+export component Btn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> icon: "";
+    in property <bool> primary: false;
+    in property <bool> danger: false;
+    in property <bool> active: false;
+    in property <bool> ghost: false;
+    in property <bool> small: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: self.small ? 30px : 38px;
+    min-width: root.text != ""
+        ? min(measure.preferred-width + (self.small ? 24px : 32px) + (self.icon != "" ? 20px : 0px), 240px)
+        : (self.small ? 30px : 38px);
+    border-radius: self.small ? 8px : 10px;
+    measure := Text {
+        visible: false;
+        text: root.text;
+        font-size: root.small ? 11.5px : 12.5px;
+        font-weight: 700;
+    }
+    background: !self.enabled ? Theme.panel-2
+        : self.danger ? (ta.has-hover ? #FF6E6E : Theme.bad)
+        : self.primary ? (ta.has-hover ? Theme.accent-hi : Theme.accent)
+        : self.active ? (ta.has-hover ? #F5A53D30 : Theme.accent-soft)
+        : self.ghost ? (ta.has-hover ? Theme.panel-3 : #00000000)
+        : (ta.has-hover ? Theme.raised : Theme.panel-2);
+    border-width: ((self.primary || self.danger) && self.enabled) ? 0px : 1px;
+    border-color: !self.enabled ? Theme.line
+        : self.active ? Theme.accent-edge
+        : self.ghost ? (ta.has-hover ? Theme.line-2 : Theme.line)
+        : (ta.has-hover ? Theme.line-3 : Theme.line-2);
+    opacity: !self.enabled ? 0.55 : (ta.pressed ? 0.78 : 1.0);
+    animate background { duration: 90ms; }
+    ta := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        alignment: center;
+        padding-left: root.small ? 10px : 14px;
+        padding-right: root.small ? 10px : 14px;
+        spacing: 6px;
+        if root.icon != "": VC {
+            width: root.small ? 14px : 16px;
+            SvgIcon {
+                width: root.small ? 14px : 16px;
+                height: root.small ? 14px : 16px;
+                d: root.icon;
+                sw: 1.9px;
+                tint: !root.enabled ? Theme.muted
+                    : root.danger ? #FFFFFF
+                    : root.primary ? Theme.accent-ink
+                    : root.active ? Theme.accent
+                    : Theme.dim;
+            }
+        }
+        if root.text != "": Text {
+            text: root.text;
+            color: !root.enabled ? Theme.muted
+                : root.danger ? #FFFFFF
+                : root.primary ? Theme.accent-ink
+                : root.active ? Theme.accent
+                : Theme.text;
+            font-size: root.small ? 11.5px : 12.5px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+    }
+}
+
+// Botón cuadrado compacto (icono SVG o texto corto).
+export component IconBtn inherits Rectangle {
+    in property <string> text: "";
+    in property <string> icon: "";
+    in property <color> tint: Theme.muted;
+    in property <color> hover-tint: Theme.text;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> bordered: false;
+    in property <bool> enabled: true;
+    in property <length> icon-sz: 15px;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: !root.enabled ? #00000000
+        : root.danger ? (ta.has-hover ? #F25C5C33 : Theme.bad-soft)
+        : root.active ? (ta.has-hover ? #F5A53D30 : Theme.accent-soft)
+        : (ta.has-hover ? Theme.panel-3 : #00000000);
+    border-width: (root.bordered || root.active || root.danger || ta.has-hover) ? 1px : 0px;
+    border-color: root.danger ? Theme.bad-edge
+        : root.active ? Theme.accent-edge
+        : Theme.line-2;
+    opacity: root.enabled ? (ta.pressed ? 0.72 : 1.0) : 0.4;
+    animate background { duration: 90ms; }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    if root.icon != "": SvgIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-sz;
+        height: root.icon-sz;
+        d: root.icon;
+        sw: 1.85px;
+        tint: root.danger ? Theme.bad
+            : root.active ? Theme.accent
+            : (ta.has-hover ? root.hover-tint : root.tint);
+    }
+    if root.icon == "": Text {
+        width: 100%; height: 100%;
+        text: root.text;
+        color: root.danger ? Theme.bad
+            : root.active ? Theme.accent
+            : (ta.has-hover ? root.hover-tint : root.tint);
+        font-size: 14px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// Botón circular/pill del dock de llamada (icono limpio + etiqueta breve).
+export component DockBtn inherits Rectangle {
+    in property <string> icon: "";
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> solid-danger: false;
+    in property <bool> open: false;
+    callback clicked();
+    width: self.solid-danger ? 64px : 58px;
+    height: 54px;
+    border-radius: 12px;
+    background: #00000000;
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: root.solid-danger ? 56px : 40px;
+                height: 36px;
+                border-radius: root.solid-danger ? 18px : 11px;
+                background: root.solid-danger ? (ta.has-hover ? #FF6E6E : Theme.bad)
+                    : root.danger ? (ta.has-hover ? #F25C5C38 : Theme.bad-soft)
+                    : root.active ? (ta.has-hover ? #F5A53D36 : Theme.accent-soft)
+                    : root.open ? Theme.raised
+                    : (ta.has-hover ? Theme.panel-3 : Theme.panel-2);
+                border-width: root.solid-danger ? 0px : 1px;
+                border-color: root.danger ? Theme.bad-edge
+                    : root.active ? Theme.accent
+                    : root.open ? Theme.line-3
+                    : (ta.has-hover ? Theme.line-3 : Theme.line);
+                opacity: ta.pressed ? 0.78 : 1.0;
+                animate background { duration: 90ms; }
+                SvgIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    d: root.icon;
+                    sw: 1.9px;
+                    tint: root.solid-danger ? #FFFFFF
+                        : root.danger ? Theme.bad
+                        : root.active ? Theme.accent
+                        : root.open ? Theme.text
+                        : Theme.text;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.solid-danger ? Theme.bad
+                : root.danger ? Theme.bad
+                : root.active ? Theme.accent
+                : Theme.muted;
+            font-size: 9.5px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+    }
+}
+
+// Elemento de navegación del raíl lateral.
+export component NavBtn inherits Rectangle {
+    in property <string> label: "";
+    in property <string> badge: "";
+    in property <string> icon: "";
+    in property <bool> selected: false;
+    in property <bool> live: false;
+    callback clicked();
+    height: 40px;
+    border-radius: 10px;
+    background: self.selected ? Theme.panel-2 : (ta.has-hover ? #181C2488 : #00000000);
+    border-width: self.selected ? 1px : 0px;
+    border-color: self.selected ? Theme.line-2 : #00000000;
+    animate background { duration: 110ms; }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    if root.selected: Rectangle {
+        x: 0px; y: 10px; width: 3px; height: 20px; border-radius: 1.5px;
+        background: root.live ? Theme.live : Theme.accent;
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        if root.icon != "": VC {
+            width: 18px;
+            SvgIcon {
+                width: 17px;
+                height: 17px;
+                d: root.icon;
+                sw: 1.8px;
+                tint: root.selected ? (root.live ? Theme.live : Theme.accent) : (ta.has-hover ? Theme.dim : Theme.muted);
+            }
+        }
+        Text {
+            text: root.label;
+            color: root.selected ? Theme.text : (ta.has-hover ? Theme.text : Theme.dim);
+            font-size: 13px;
+            font-weight: root.selected ? 700 : 500;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: TextOverflow.elide;
+        }
+        if root.live: VC {
+            width: 7px;
+            Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.live; }
+        }
+        if root.badge != "": VC {
+            Rectangle {
+                min-width: 20px; height: 18px; border-radius: 9px;
+                background: root.live ? Theme.live-soft : Theme.accent-soft;
+                border-width: 1px;
+                border-color: root.live ? Theme.live-edge : Theme.accent-edge;
+                HorizontalLayout {
+                    padding-left: 6px; padding-right: 6px;
+                    Text {
+                        text: root.badge;
+                        color: root.live ? Theme.live : Theme.accent;
+                        font-size: 10px; font-weight: 800;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Interruptor moderno tipo pill.
+export component ToggleRow inherits Rectangle {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <bool> checked: false;
+    callback toggled();
+    min-height: root.subtitle != "" ? 46px : 34px;
+    border-radius: 9px;
+    background: ta.has-hover ? #1F253055 : #00000000;
+    animate background { duration: 90ms; }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggled(); }
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        spacing: 14px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.title;
+                color: Theme.text;
+                font-size: 12.5px;
+                font-weight: 600;
+                overflow: TextOverflow.elide;
+            }
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.muted;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+        }
+        VC {
+            width: 42px;
+            Rectangle {
+                width: 42px; height: 24px; border-radius: 12px;
+                background: root.checked ? Theme.accent : Theme.panel-3;
+                border-width: 1px;
+                border-color: root.checked ? Theme.accent : Theme.line-3;
+                animate background { duration: 120ms; }
+                animate border-color { duration: 120ms; }
+                Rectangle {
+                    x: root.checked ? parent.width - self.width - 3px : 3px;
+                    y: 3px;
+                    width: 16px; height: 16px; border-radius: 8px;
+                    background: root.checked ? Theme.accent-ink : Theme.dim;
+                    animate x { duration: 140ms; easing: ease-out; }
+                    animate background { duration: 120ms; }
+                }
+            }
+        }
+    }
+}
+
+// Slider horizontal simétrico (centro de gorra = extremo de relleno = ratón).
+export component HSlider inherits Rectangle {
+    in-out property <float> value: 0;
+    in property <bool> enabled: true;
+    callback changed(float);
+    height: 20px;
+    property <float> v: max(0.0, min(1.0, root.value));
+    opacity: root.enabled ? 1.0 : 0.4;
+    // carril
+    Rectangle {
+        x: 0px; y: 8px; width: 100%; height: 4px; border-radius: 2px;
+        background: Theme.panel-3;
+        border-width: 1px; border-color: Theme.line-2;
+    }
+    // relleno
+    Rectangle {
+        x: 0px; y: 8px; height: 4px; border-radius: 2px;
+        background: Theme.accent;
+        width: 7px + (parent.width - 14px) * root.v;
+    }
+    // gorra circular
+    Rectangle {
+        x: (parent.width - 14px) * root.v;
+        y: 3px;
+        width: 14px; height: 14px; border-radius: 7px;
+        background: ta.has-hover || ta.pressed ? Theme.accent-hi : Theme.text;
+        border-width: 2px;
+        border-color: Theme.accent;
+    }
+    ta := TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        enabled: root.enabled;
+        clicked => {
+            root.value = max(0.0, min(1.0, (self.mouse-x - 7px) / max(1px, root.width - 14px)));
+            root.changed(root.value);
+        }
+        moved => {
+            if self.pressed {
+                root.value = max(0.0, min(1.0, (self.mouse-x - 7px) / max(1px, root.width - 14px)));
+                root.changed(root.value);
+            }
+        }
+    }
+}
+
+// Campo de texto moderno (con icono SVG opcional a la izquierda).
+export component Field inherits Rectangle {
+    in-out property <string> text: "";
+    in property <string> placeholder: "";
+    in property <string> icon: "";
+    callback accepted(string);
+    callback edited(string);
+    height: 36px;
+    border-radius: 10px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: ti.has-focus ? Theme.accent : Theme.line-2;
+    animate border-color { duration: 100ms; }
+    if root.icon != "": SvgIcon {
+        x: 11px;
+        y: (parent.height - self.height) / 2;
+        width: 15px;
+        height: 15px;
+        d: root.icon;
+        sw: 1.8px;
+        tint: ti.has-focus ? Theme.accent : Theme.muted;
+    }
+    property <length> pad-l: root.icon != "" ? 34px : 12px;
+    if root.text == "": Text {
+        x: root.pad-l;
+        width: parent.width - root.pad-l - 12px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.muted;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+    }
+    ti := TextInput {
+        x: root.pad-l;
+        width: parent.width - root.pad-l - 12px;
+        height: parent.height;
+        color: Theme.text;
+        font-size: 12px;
+        vertical-alignment: center;
+        text <=> root.text;
+        selection-background-color: #F5A53D44;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+    }
+}
+
+// Desplegable elegante con popup propio.
+export component Select inherits Rectangle {
+    in property <[string]> options;
+    in property <string> current: "…";
+    callback picked(string);
+    height: 36px;
+    border-radius: 10px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: ta.has-hover ? Theme.line-3 : Theme.line-2;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            vertical-alignment: center;
+            font-size: 12px;
+            color: Theme.text;
+            text: root.current;
+            overflow: TextOverflow.elide;
+            horizontal-stretch: 1;
+        }
+        VC {
+            width: 14px;
+            SvgIcon {
+                width: 14px; height: 14px;
+                d: "M6 9L12 15L18 9";
+                sw: 2px;
+                tint: Theme.accent;
+            }
+        }
+    }
+    ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { popup.show(); } }
+    popup := PopupWindow {
+        width: root.width;
+        y: root.height + 5px;
+        Rectangle {
+            background: Theme.panel-3;
+            border-width: 1px;
+            border-color: Theme.line-3;
+            border-radius: 10px;
+            height: min(220px, max(40px, root.options.length * 34px + 8px));
+            ScrollView {
+                VerticalLayout {
+                    padding: 4px;
+                    spacing: 1px;
+                    for o in root.options: Rectangle {
+                        height: 32px;
+                        border-radius: 7px;
+                        background: rta.has-hover ? Theme.raised : #00000000;
+                        rta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.picked(o); popup.close(); } }
+                        Text {
+                            x: 10px; width: parent.width - 20px; height: 100%;
+                            text: o;
+                            color: o == root.current ? Theme.accent : Theme.text;
+                            font-size: 12px;
+                            font-weight: o == root.current ? 700 : 400;
+                            vertical-alignment: center;
+                            overflow: TextOverflow.elide;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Barra de progreso lisa (para transferencias de archivo).
+export component ProgressBar inherits Rectangle {
+    in property <float> value: 0;
+    height: 6px;
+    border-radius: 3px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: Theme.line;
+    clip: true;
+    Rectangle {
+        x: 0px; y: 0px;
+        height: parent.height;
+        width: parent.width * max(0.0, min(1.0, root.value));
+        border-radius: 3px;
+        background: Theme.accent;
+    }
+}
+
+// Medidor horizontal de nivel de micro (con marca de umbral).
+export component MeterH inherits Rectangle {
+    in property <float> level: 0;
+    in property <float> notch: -1;
+    height: 10px;
+    HorizontalLayout {
+        spacing: 2px;
+        for k in 18: Rectangle {
+            horizontal-stretch: 1;
+            height: 6px;
+            y: 2px;
+            border-radius: 2px;
+            background: (root.level * 18 > k + 0.45)
+                ? (k >= 15 ? Theme.bad : (k >= 12 ? Theme.accent : Theme.live))
+                : Theme.panel-3;
+        }
+    }
+    if root.notch >= 0: Rectangle {
+        x: parent.width * max(0.0, min(1.0, root.notch)) - 1px;
+        width: 2px; height: 10px; border-radius: 1px;
+        background: Theme.text;
+        opacity: 0.72;
+    }
+}
+
+// Avatar circular moderno con anillo exterior de voz y punto de presencia limpio.
+export component Avatar inherits Rectangle {
+    in property <string> letter: "?";
+    in property <bool> speaking: false;
+    in property <bool> sel: false;
+    in property <length> sz: 42px;
+    in property <int> quality: -1; // 0 verde · 1 naranja · 2 rojo · -1 sin punto
+    in property <float> text-scale: 1.0;
+    width: root.sz;
+    height: root.sz;
+    background: #00000000;
+    // anillo exterior al hablar
+    Rectangle {
+        x: -2px; y: -2px;
+        width: root.sz + 4px; height: root.sz + 4px;
+        border-radius: (root.sz + 4px) / 2;
+        background: #00000000;
+        border-width: root.speaking ? 2px : 0px;
+        border-color: Theme.live;
+    }
+    Rectangle {
+        width: root.sz; height: root.sz;
+        border-radius: root.sz / 2;
+        background: root.speaking ? Theme.live-soft
+            : root.sel ? Theme.accent-soft
+            : Theme.panel-3;
+        border-width: 1px;
+        border-color: root.speaking ? Theme.live-edge
+            : root.sel ? Theme.accent-edge
+            : Theme.line-3;
+        animate background { duration: 100ms; }
+        Text {
+            width: 100%; height: 100%;
+            text: root.letter;
+            color: root.speaking ? Theme.live
+                : root.sel ? Theme.accent
+                : Theme.dim;
+            font-size: root.sz * 0.37 * root.text-scale;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    // punto de calidad/presencia en esquina inferior derecha con recorte oscuro
+    if root.quality >= 0: Rectangle {
+        x: root.sz - 11px;
+        y: root.sz - 11px;
+        width: 12px; height: 12px;
+        border-radius: 6px;
+        background: Theme.panel;
+        Rectangle {
+            x: 2px; y: 2px;
+            width: 8px; height: 8px;
+            border-radius: 4px;
+            background: root.quality == 0 ? Theme.live
+                : (root.quality == 1 ? Theme.warn : Theme.bad);
+        }
+    }
+}
+
+// Control segmentado tipo pill elevada.
+export component Seg inherits Rectangle {
+    in property <[string]> opts;
+    in property <int> val: 0;
+    callback picked(int);
+    height: 34px;
+    border-radius: 10px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: Theme.line-2;
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for o[i] in root.opts: Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: root.val == i ? Theme.panel-3 : (sg.has-hover ? #1A1F28 : #00000000);
+            border-width: root.val == i ? 1px : 0px;
+            border-color: root.val == i ? Theme.line-3 : #00000000;
+            animate background { duration: 90ms; }
+            sg := TouchArea {
+                mouse-cursor: MouseCursor.pointer;
+                clicked => { root.picked(i); }
+            }
+            Text {
+                width: 100%; height: 100%;
+                text: o;
+                color: root.val == i ? Theme.accent : (sg.has-hover ? Theme.text : Theme.dim);
+                font-size: 11.5px;
+                font-weight: root.val == i ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: TextOverflow.elide;
+            }
+        }
+    }
+}
+
+// Tarjeta editorial de Ajustes con separación generosa.
+export component SettingsCard inherits Rectangle {
+    border-radius: 16px;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.line;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 13px;
+        @children
+    }
+}
+
+// Cabecera de sección con insignia de icono opcional y botón de restablecer.
+export component SecHead inherits Rectangle {
+    in property <string> label: "";
+    in property <string> icon: "";
+    in property <bool> can-reset: false;
+    callback reset();
+    height: root.icon != "" ? 28px : 20px;
+    HorizontalLayout {
+        spacing: 10px;
+        if root.icon != "": VC {
+            width: 26px;
+            Rectangle {
+                width: 26px; height: 26px; border-radius: 8px;
+                background: Theme.accent-soft;
+                border-width: 1px; border-color: Theme.accent-edge;
+                SvgIcon {
+                    x: 6px; y: 6px; width: 14px; height: 14px;
+                    d: root.icon; sw: 1.9px; tint: Theme.accent;
+                }
+            }
+        }
+        Text {
+            text: root.label;
+            color: Theme.text;
+            font-size: 13.5px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            horizontal-stretch: 1;
+            Rectangle {
+                width: 100%; height: 1px;
+                y: parent.height / 2;
+                background: Theme.line;
+            }
+        }
+        if root.can-reset: VC {
+            IconBtn {
+                width: 24px; height: 24px;
+                icon: "M3 12A9 9 0 1 0 6 5.3L3 8 M3 3V8H8";
+                icon-sz: 13px;
+                tint: Theme.muted;
+                hover-tint: Theme.accent;
+                clicked => { root.reset(); }
+            }
+        }
+    }
+}
+
+// Display monoespaciado ámbar (código de amigo / sala) con acción copiar.
+export component Disp inherits Rectangle {
+    in property <string> text: "";
+    in property <color> tint: Theme.accent;
+    callback clicked();
+    height: 34px;
+    border-radius: 9px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.accent-edge : Theme.line-2;
+    touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.tint;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+        VC {
+            width: 14px;
+            SvgIcon {
+                width: 13px; height: 13px;
+                d: "M9 9H20V20H9Z M5 15H4V4H15V5";
+                sw: 1.8px;
+                tint: touch.has-hover ? Theme.accent : Theme.muted;
+            }
+        }
+    }
+}

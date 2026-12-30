@@ -424,21 +424,43 @@ mod win {
             );
         }
         if monitor != 1 {
-            return (primary.left, primary.top, primary.right, primary.bottom);
+            return (
+                primary.left,
+                primary.top,
+                primary.right - primary.left,
+                primary.bottom - primary.top,
+            );
         }
         // Buscar un monitor que NO sea el primario (contiene el origen 0,0).
         struct Ctx {
             other: Option<(i32, i32, i32, i32)>,
         }
-        extern "system" fn mon_cb(_h: isize, _dc: isize, rc: *mut Rect, lp: isize) -> i32 {
+        extern "system" fn mon_cb(hmon: isize, _dc: isize, _rc: *mut Rect, lp: isize) -> i32 {
             let ctx = unsafe { &mut *(lp as *mut Ctx) };
-            let r = unsafe { *rc };
-            let cur = (r.left, r.top, r.right, r.bottom);
-            // En Windows el monitor primario siempre empieza en (0,0); un
-            // secundario a la izquierda o arriba tiene coordenadas negativas.
-            let is_primary = cur.0 == 0 && cur.1 == 0;
+            let mut mi = MonitorInfoW {
+                cb_size: std::mem::size_of::<MonitorInfoW>() as u32,
+                rc_monitor: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rc_work: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dw_flags: 0,
+            };
+            if unsafe { GetMonitorInfoW(hmon, &mut mi) } == 0 {
+                return 1;
+            }
+            const MONITORINFOF_PRIMARY: u32 = 1;
+            let is_primary = (mi.dw_flags & MONITORINFOF_PRIMARY) != 0;
             if !is_primary && ctx.other.is_none() {
-                ctx.other = Some(cur);
+                let w = mi.rc_work;
+                ctx.other = Some((w.left, w.top, w.right - w.left, w.bottom - w.top));
             }
             1 // seguir
         }
@@ -446,13 +468,14 @@ mod win {
         unsafe {
             EnumDisplayMonitors(0, null(), mon_cb, &mut ctx as *mut Ctx as isize);
         }
-        // con área de trabajo del secundario si se puede; si no, rect completo.
         match ctx.other {
-            Some(r) => {
-                // aproximo el área útil restando 48 px por si hay barra de tarea abajo/lado
-                (r.0, r.1, r.2, r.3)
-            }
-            None => (primary.left, primary.top, primary.right, primary.bottom),
+            Some(r) => r,
+            None => (
+                primary.left,
+                primary.top,
+                primary.right - primary.left,
+                primary.bottom - primary.top,
+            ),
         }
     }
 
@@ -483,10 +506,7 @@ mod win {
                     let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
                     if hdc != 0 && st.visible {
                         let f = overlay_scale_f(cfg.scale);
-                        let w = (224.0 * f).round() as i32;
-                        let row = (22.0 * f).round() as i32;
-                        let h =
-                            (32.0 + st.rows.len().max(1) as f32 * row as f32 + 8.0).round() as i32;
+                        let (w, h, row) = overlay_size(cfg.scale, st.rows.len().max(1));
                         // Paleta CABINA: obsidiana cálida #141210, borde #352E24, ámbar #FFB03A
                         let bg = unsafe { CreateSolidBrush(rgb(0x14, 0x12, 0x10)) };
                         let pen = unsafe { CreatePen(PS_SOLID, 1, rgb(0x35, 0x2E, 0x24)) };

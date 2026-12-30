@@ -1,0 +1,267 @@
+// WalkieRust · Panel de diagnóstico (Modo Debug · CABINA v2).
+// Solo existe en memoria mientras el Modo Debug está activo y abierto.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, DiagPeerRow, DiagEventRow } from "theme.slint";
+import { VC, Led, Chip, Btn, IconBtn, MeterH, SecHead } from "components.slint";
+
+component SparkChart inherits Rectangle {
+    in property <string> cmds: "";
+    in property <color> line: Theme.accent;
+    width: 378px;
+    height: 38px;
+    border-radius: 6px;
+    background: Theme.inset;
+    border-width: 1px;
+    border-color: Theme.line;
+    Path {
+        width: 378px;
+        height: 38px;
+        commands: root.cmds;
+        stroke: root.line;
+        stroke-width: 1.7px;
+        fill: #00000000;
+    }
+}
+
+component DiagKV inherits HorizontalLayout {
+    in property <string> k: "";
+    in property <string> v: "";
+    spacing: 10px;
+    Text {
+        text: root.k;
+        color: Theme.muted;
+        font-size: 10.5px;
+        width: 112px;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+    }
+    Text {
+        text: root.v;
+        color: Theme.text;
+        font-size: 10.5px;
+        vertical-alignment: center;
+        horizontal-stretch: 1;
+        overflow: TextOverflow.elide;
+    }
+}
+
+component DiagPeerLine inherits Rectangle {
+    in property <string> p-name: "";
+    in property <string> p-rtt: "";
+    in property <string> p-route: "";
+    in property <string> p-buf: "";
+    in property <string> p-loss: "";
+    in property <string> p-rx: "";
+    in property <string> p-back: "";
+    height: 26px;
+    border-radius: 7px;
+    background: Theme.panel-2;
+    border-width: 1px;
+    border-color: Theme.line;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text { text: root.p-name; color: Theme.text; font-size: 10px; font-weight: 700; width: 76px; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-rtt; color: Theme.accent; font-size: 9.5px; width: 62px; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-route; color: Theme.dim; font-size: 9.5px; width: 54px; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-buf; color: Theme.dim; font-size: 9.5px; width: 54px; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-loss; color: Theme.muted; font-size: 9.5px; horizontal-stretch: 1; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-rx; color: Theme.dim; font-size: 9.5px; width: 42px; vertical-alignment: center; overflow: TextOverflow.elide; }
+        Text { text: root.p-back; color: root.p-back == "te reciben" ? Theme.live : Theme.muted; font-size: 9.5px; width: 58px; vertical-alignment: center; overflow: TextOverflow.elide; }
+    }
+}
+
+component DiagEventLine inherits Rectangle {
+    in property <string> e-time: "";
+    in property <string> e-text: "";
+    height: 20px;
+    border-radius: 5px;
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+        Text { text: root.e-time; color: Theme.muted; font-size: 9px; width: 52px; vertical-alignment: center; }
+        Text { text: root.e-text; color: Theme.dim; font-size: 9.5px; horizontal-stretch: 1; vertical-alignment: center; overflow: TextOverflow.elide; }
+    }
+}
+
+export component DebugWin inherits Window {
+    title: "WalkieRust · Modo Debug";
+    preferred-width: 902px;
+    preferred-height: 672px;
+    min-width: 680px;
+    min-height: 520px;
+    background: Theme.bg;
+
+    in-out property <string> ver: "";
+    in-out property <string> os-txt: "";
+    in-out property <string> uptime-txt: "";
+    in-out property <string> cpu-txt: "";
+    in-out property <string> cpu-chart: "";
+    in-out property <string> ram-txt: "";
+    in-out property <string> ram-chart: "";
+    in-out property <string> priv-threads-txt: "";
+    in-out property <string> ui-refresh-txt: "";
+    in-out property <string> alloc-txt: "";
+    in-out property <string> net-global-txt: "";
+    in-out property <string> recon-txt: "";
+    in-out property <string> rtt-chart: "";
+    in-out property <[DiagPeerRow]> peers;
+    in-out property <string> in-out-txt: "";
+    in-out property <float> mic-level: 0;
+    in-out property <string> peak-txt: "";
+    in-out property <string> tx-rx-txt: "";
+    in-out property <string> under-txt: "";
+    in-out property <string> opus-txt: "";
+    in-out property <string> dsp-txt: "";
+    in-out property <string> jbuf-txt: "";
+    in-out property <string> side-txt: "";
+    in-out property <string> video-txt: "";
+    in-out property <string> summary-txt: "";
+    in-out property <[DiagEventRow]> events;
+
+    callback export-requested();
+    callback reset-requested();
+    callback close-requested();
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+
+        // cabecera
+        Rectangle {
+            height: 44px;
+            border-radius: 12px;
+            background: Theme.panel;
+            border-width: 1px;
+            border-color: Theme.line;
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 10px;
+                spacing: 10px;
+                VC { width: 12px; Led { d: 8px; width: 12px; height: 12px; c-on: Theme.accent; halo: true; lit: true; } }
+                Text { text: "Modo Debug"; color: Theme.text; font-size: 14px; font-weight: 800; vertical-alignment: center; }
+                VC { Chip { text: "v" + root.ver; } }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: root.os-txt; color: Theme.muted; font-size: 10.5px; vertical-alignment: center; }
+                Text { text: root.uptime-txt; color: Theme.dim; font-size: 10.5px; vertical-alignment: center; overflow: TextOverflow.elide; }
+                VC { IconBtn { icon: "M18 6L6 18 M6 6L18 18"; tint: Theme.dim; clicked => { root.close-requested(); } } }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            // columna izquierda
+            Rectangle {
+                width: 412px;
+                border-radius: 14px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 8px;
+
+                    SecHead { label: "General"; }
+                    DiagKV { k: "CPU del proceso"; v: root.cpu-txt; }
+                    SparkChart { cmds: root.cpu-chart; }
+                    DiagKV { k: "RAM working set"; v: root.ram-txt; }
+                    SparkChart { cmds: root.ram-chart; line: Theme.live; }
+                    DiagKV { k: "Privada / hilos"; v: root.priv-threads-txt; }
+                    DiagKV { k: "Refresco UI"; v: root.ui-refresh-txt; }
+                    DiagKV { k: "Asignaciones"; v: root.alloc-txt; }
+
+                    SecHead { label: "Vídeo y cámara"; }
+                    Rectangle {
+                        height: 36px; border-radius: 8px;
+                        background: Theme.panel-2; border-width: 1px; border-color: Theme.line;
+                        Text { x: 10px; width: parent.width - 20px; height: 100%; text: root.video-txt; color: Theme.muted; font-size: 10px; wrap: word-wrap; vertical-alignment: center; }
+                    }
+
+                    SecHead { label: "Resumen última llamada"; }
+                    Rectangle {
+                        height: 98px; border-radius: 8px;
+                        background: Theme.inset; border-width: 1px; border-color: Theme.line;
+                        ScrollView {
+                            VerticalLayout {
+                                width: parent.width - 6px;
+                                padding: 8px;
+                                Text { text: root.summary-txt; color: Theme.dim; font-size: 9.5px; wrap: word-wrap; }
+                            }
+                        }
+                    }
+
+                    SecHead { label: "Eventos recientes"; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            width: parent.width - 6px;
+                            spacing: 3px;
+                            if root.events.length == 0: Text { text: "Sin eventos todavía."; color: Theme.muted; font-size: 10px; }
+                            for e in root.events: DiagEventLine { e-time: e.time; e-text: e.text; }
+                        }
+                    }
+                }
+            }
+
+            // columna derecha
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 14px;
+                background: Theme.panel;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 9px;
+
+                    SecHead { label: "Red · por participante"; }
+                    DiagKV { k: "Global"; v: root.net-global-txt; }
+                    DiagKV { k: "Reconexiones"; v: root.recon-txt; }
+                    Text { text: "RTT mínimo de la llamada (últimos 5 min)"; color: Theme.muted; font-size: 9.5px; }
+                    SparkChart { cmds: root.rtt-chart; }
+                    if root.peers.length == 0: Text { text: "Sin participantes ahora."; color: Theme.muted; font-size: 10px; }
+                    ScrollView {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            width: parent.width - 6px;
+                            spacing: 4px;
+                            for p in root.peers: DiagPeerLine {
+                                p-name: p.name; p-rtt: p.rtt; p-route: p.route;
+                                p-buf: p.buf; p-loss: p.loss; p-rx: p.rx; p-back: p.back;
+                            }
+                        }
+                    }
+
+                    SecHead { label: "Audio"; }
+                    DiagKV { k: "Entrada / salida"; v: root.in-out-txt; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Text { text: "Nivel micro"; color: Theme.muted; font-size: 10.5px; width: 112px; vertical-alignment: center; }
+                        MeterH { level: root.mic-level * 4; horizontal-stretch: 1; }
+                        Text { text: root.peak-txt; color: Theme.text; font-size: 10.5px; vertical-alignment: center; }
+                    }
+                    DiagKV { k: "Tramas"; v: root.tx-rx-txt; }
+                    DiagKV { k: "Saltos"; v: root.under-txt; }
+                    DiagKV { k: "Opus"; v: root.opus-txt; }
+                    DiagKV { k: "DSP sonora"; v: root.dsp-txt; }
+                    DiagKV { k: "Jitter buffer"; v: root.jbuf-txt; }
+                    DiagKV { k: "Sidetone"; v: root.side-txt; }
+                }
+            }
+        }
+
+        // pie
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            Btn { small: true; text: "Exportar informe debug"; primary: true; clicked => { root.export-requested(); } }
+            Btn { small: true; text: "Reiniciar estadísticas"; ghost: true; clicked => { root.reset-requested(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "El informe no incluye conversaciones, claves ni secretos."; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+        }
+    }
+}

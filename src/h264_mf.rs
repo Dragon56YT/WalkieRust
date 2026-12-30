@@ -128,9 +128,19 @@ pub struct Encoder {
     pub w: u32,
     pub h: u32,
     frame_100ns: i64,
+    last_time: i64,
     header: Vec<u8>,
     nv12: Vec<u8>,
     pub hardware: bool,
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        }
+    }
 }
 
 unsafe fn hardware_mft() -> anyhow::Result<IMFTransform> {
@@ -185,7 +195,7 @@ impl Encoder {
             let out = video_type(&MFVideoFormat_H264, w, h, fps)?;
             out.SetUINT32(&MF_MT_AVG_BITRATE, bitrate)?;
             out.SetUINT32(&MF_MT_MPEG2_PROFILE, 66)?; // baseline: sin B-frames
-            out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps)?; // IDR cada ~1 s
+            out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, fps.max(15))?; // IDR cada ~1 s
             mft.SetOutputType(0, &out, 0)?;
             mft.SetInputType(0, &video_type(&MFVideoFormat_NV12, w, h, fps)?, 0)?;
             mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -197,6 +207,7 @@ impl Encoder {
                 w,
                 h,
                 frame_100ns: 10_000_000 / fps.max(1) as i64,
+                last_time: -1,
                 header: Vec::new(),
                 nv12: Vec::new(),
                 hardware,
@@ -210,7 +221,14 @@ impl Encoder {
         yuv::rgb_to_nv12(rgb, stride, w, h, &mut self.nv12);
         unsafe {
             let sample = sample_with(self.nv12.len() as u32, Some(&self.nv12))?;
-            sample.SetSampleTime(t_us as i64 * 10)?;
+            let raw_t = t_us as i64 * 10;
+            let sample_t = if self.last_time < 0 {
+                raw_t.max(0)
+            } else {
+                raw_t.max(self.last_time + self.frame_100ns)
+            };
+            self.last_time = sample_t;
+            sample.SetSampleTime(sample_t)?;
             sample.SetSampleDuration(self.frame_100ns)?;
             let mut out = Vec::new();
             if self.events.is_none() {
@@ -218,35 +236,48 @@ impl Encoder {
                 while self.collect(&mut out)? {}
                 return Ok(out);
             }
-            // asíncrono: esperar turno, entregar y recoger (sin colgarse nunca)
+            // asíncrono: esperar turno, entregar y recoger (cede primero para sub-ms en HW)
             let deadline = Instant::now() + Duration::from_millis(1500);
+            let mut spins = 0u8;
             while self.credits == 0 {
-                self.event(&mut out, deadline)?;
+                self.event(&mut out, deadline, &mut spins)?;
             }
             self.mft.ProcessInput(0, &sample, 0)?;
             self.credits -= 1;
+            spins = 0;
             while out.is_empty() && self.credits == 0 {
-                self.event(&mut out, deadline)?;
+                self.event(&mut out, deadline, &mut spins)?;
             }
             Ok(out)
         }
     }
 
-    unsafe fn event(&mut self, out: &mut Vec<Vec<u8>>, deadline: Instant) -> anyhow::Result<()> {
+    unsafe fn event(
+        &mut self,
+        out: &mut Vec<Vec<u8>>,
+        deadline: Instant,
+        spins: &mut u8,
+    ) -> anyhow::Result<()> {
         let Some(events) = self.events.clone() else {
             return Ok(());
         };
         match events.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
-            Ok(e) => match e.GetType()? {
-                NEED_INPUT => self.credits += 1,
-                HAVE_OUTPUT => {
-                    self.collect(out)?;
+            Ok(e) => {
+                *spins = 0;
+                match e.GetType()? {
+                    NEED_INPUT => self.credits += 1,
+                    HAVE_OUTPUT => while self.collect(out)? {},
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
                 anyhow::ensure!(Instant::now() < deadline, "el codificador no responde");
-                std::thread::sleep(Duration::from_millis(1));
+                if *spins < 3 {
+                    *spins += 1;
+                    std::thread::yield_now();
+                } else {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
             }
             Err(e) => return Err(e.into()),
         }
@@ -257,16 +288,31 @@ impl Encoder {
         match pull(&self.mft)? {
             Out::Sample(s) => {
                 let mut data = bytes_of(&s)?;
+                // Si este paquete ya trae SPS/PPS, lo guardamos como respaldo.
+                if yuv::has_nal(&data, 7) {
+                    if let Some(idr_pos) = find_nal(&data, 5) {
+                        if idr_pos > 0 && self.header.is_empty() {
+                            self.header = data[..idr_pos].to_vec();
+                        }
+                    }
+                }
                 // Cada IDR debe llevar SPS/PPS: quien llega tarde empieza ahí.
                 if yuv::has_nal(&data, 5) && !yuv::has_nal(&data, 7) {
                     if self.header.is_empty() {
-                        let t = self.mft.GetOutputCurrentType(0)?;
-                        let size = t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER)?;
-                        let mut blob = vec![0u8; size as usize];
-                        t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)?;
-                        self.header = blob;
+                        if let Ok(t) = self.mft.GetOutputCurrentType(0) {
+                            if let Ok(size) = t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER) {
+                                let mut blob = vec![0u8; size as usize];
+                                if t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut blob, None)
+                                    .is_ok()
+                                {
+                                    self.header = blob;
+                                }
+                            }
+                        }
                     }
-                    data.splice(0..0, self.header.iter().copied());
+                    if !self.header.is_empty() {
+                        data.splice(0..0, self.header.iter().copied());
+                    }
                 }
                 out.push(data);
                 Ok(true)
@@ -288,6 +334,27 @@ pub struct Decoder {
 
 /// Frame decodificado: ancho, alto y RGB.
 pub type Picture = (u32, u32, Vec<u8>);
+
+impl Drop for Decoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        }
+    }
+}
+
+fn find_nal(data: &[u8], kind: u8) -> Option<usize> {
+    let mut i = 0;
+    while i + 4 <= data.len() {
+        if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 && (data[i + 3] & 0x1F) == kind {
+            // Incluir el cuarto cero de start code `00 00 00 01` si existe
+            return Some(if i > 0 && data[i - 1] == 0 { i - 1 } else { i });
+        }
+        i += 1;
+    }
+    None
+}
 
 impl Decoder {
     pub fn new() -> anyhow::Result<Self> {

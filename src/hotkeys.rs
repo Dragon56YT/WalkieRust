@@ -268,7 +268,14 @@ pub fn start(
                                 }
                                 1 if down => {
                                     let was = ctl.mic_muted.fetch_xor(true, Ordering::Relaxed);
-                                    snd.mute_cue(!was);
+                                    let now_muted = !was;
+                                    snd.mute_cue(now_muted);
+                                    if let Ok(mut s) = store.lock() {
+                                        s.settings.last_mic_muted = now_muted;
+                                        if s.settings.remember_mute {
+                                            let _ = s.save();
+                                        }
+                                    }
                                 }
                                 2 if down => {
                                     let was = ctl.deafened.fetch_xor(true, Ordering::Relaxed);

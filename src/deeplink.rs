@@ -144,12 +144,17 @@ mod win {
     }
 
     fn bring_front() {
-        let title = wide("WalkieRust");
-        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
-        if hwnd != 0 {
-            unsafe {
-                ShowWindow(hwnd, 9); // SW_RESTORE
-                SetForegroundWindow(hwnd);
+        // El título cambia cuando hay llamada activa: probar ambos.
+        for name in ["WalkieRust", "WalkieRust — EN LLAMADA"] {
+            let title = wide(name);
+            let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd != 0 {
+                unsafe {
+                    ShowWindow(hwnd, 5); // SW_SHOW (si estaba en bandeja)
+                    ShowWindow(hwnd, 9); // SW_RESTORE (si estaba minimizada)
+                    SetForegroundWindow(hwnd);
+                }
+                return;
             }
         }
     }

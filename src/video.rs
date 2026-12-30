@@ -21,7 +21,8 @@
 use crate::capture::{self, CapFrame, ShareTarget};
 use crate::log;
 use crate::protocol::{
-    write_video_frag, Lane, VIDEO_FRAG_HDR, VIDEO_FRAG_MAX, VIDEO_FRAG_PAYLOAD, VIDEO_FRAME_MAX,
+    decode_video_stop, encode_video_stop, write_video_frag, Lane, VIDEO_FRAG_HDR, VIDEO_FRAG_MAX,
+    VIDEO_FRAG_PAYLOAD, VIDEO_FRAME_MAX,
 };
 use crate::state::{Peer, Peers};
 use iroh::endpoint::Connection;
@@ -37,8 +38,12 @@ use std::time::{Duration, Instant};
 // envío, red…). La conversión a imagen de Slint ocurre SOLO en el hilo de UI
 // (`video::pump` → `invoke_from_event_loop`), que es donde debe ser.
 
-/// Fragmentos (~1 KB) que salen juntos antes de ceder 1 ms (~8 MB/s).
-const BURST: usize = 8;
+/// Semilla global de `frame_id`: cada nueva compartición salta hacia delante
+/// para que el receptor no confunda la sesión nueva con frames antiguos.
+static NEXT_FRAME_ID: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
+
+/// Fragmentos (~1 KB) que salen juntos antes de ceder 1 ms (keyframes el doble de rápidos).
+const BURST: usize = 32;
 
 /// Codificador del carril: H.264 por hardware → H.264 por software → JPEG.
 struct Codec {
@@ -74,6 +79,15 @@ impl Codec {
         }
     }
 
+    /// Fuerza un frame clave (SPS+PPS+IDR) en el siguiente envío (p. ej. cuando
+    /// entra alguien nuevo a la llamada mientras ya estamos compartiendo).
+    fn reset_for_keyframe(&mut self) {
+        #[cfg(windows)]
+        {
+            self.h264 = None;
+        }
+    }
+
     #[cfg(not(windows))]
     fn encode(&mut self, frame: &CapFrame) -> Vec<Vec<u8>> {
         self.jpeg(frame)
@@ -90,9 +104,9 @@ impl Codec {
             if self.h264.as_ref().map_or(true, |e| (e.w, e.h) != (w, h)) {
                 self.h264 = None;
                 let fps = self.fps.max(1) as u32;
-                // ~0,07–0,14 bits por píxel según calidad, con techo de 10 Mbps
-                let rate = (w as u64 * h as u64 * fps as u64 * self.quality.max(40) as u64 / 700)
-                    .clamp(500_000, 10_000_000) as u32;
+                // Bitrate nítido para texto y juegos (techo 12 Mbps, sin saturar LAN/fibra)
+                let rate = (w as u64 * h as u64 * fps as u64 * self.quality.max(40) as u64 / 520)
+                    .clamp(650_000, 12_000_000) as u32;
                 match crate::h264_mf::Encoder::new(w, h, fps, rate, self.level == 0) {
                     Ok(e) => {
                         let kind = if e.hardware { "hardware" } else { "software" };
@@ -188,14 +202,25 @@ fn note_enc_frame(us: u64, bytes: u64) {
 // codificación / decodificación JPEG (funciones puras para tests)
 // ---------------------------------------------------------------------------
 
-/// Codifica un frame RGB8 a JPEG intra con calidad `q` (1–100).
+/// Codifica un frame RGB8 a JPEG intra con calidad `q` (1–100) sin clonar el RGB.
 pub fn encode_jpeg(frame: &CapFrame, q: u8) -> anyhow::Result<Vec<u8>> {
-    let img = image::RgbImage::from_raw(frame.w, frame.h, frame.rgb.clone())
-        .ok_or_else(|| anyhow::anyhow!("frame RGB con tamaño inconsistente"))?;
+    let need = (frame.w as usize)
+        .checked_mul(frame.h as usize)
+        .and_then(|n| n.checked_mul(3))
+        .ok_or_else(|| anyhow::anyhow!("dimensiones RGB inválidas"))?;
+    anyhow::ensure!(
+        frame.rgb.len() >= need,
+        "frame RGB con tamaño inconsistente"
+    );
     let mut out = Vec::with_capacity(64 * 1024);
     let t = Instant::now();
     let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
-    enc.encode_image(&img)?;
+    enc.encode(
+        &frame.rgb[..need],
+        frame.w,
+        frame.h,
+        image::ExtendedColorType::Rgb8,
+    )?;
     note_enc_frame(t.elapsed().as_micros() as u64, out.len() as u64);
     Ok(out)
 }
@@ -234,25 +259,44 @@ pub fn fragment(jpeg: &[u8]) -> Vec<&[u8]> {
 
 /// Estado de reensamblado de UN carril de UN participante (§1 receptor:
 /// el frame que pierde un fragmento se descarta entero — sin recuperación
-/// de errores que acumule retardo).
+/// de errores que acumule retardo). Un único búfer plano reutilizado (0
+/// reservas por fragmento, frente a los 100–500 `Vec` anteriores).
 #[derive(Default)]
 pub struct Asm {
     frame: u16,
     total: u16,
     have: u32,
-    slots: Vec<Vec<u8>>,
+    buf: Vec<u8>,
+    lens: Vec<u16>,
+    got: Vec<bool>,
     started: bool,
+    last_at: Option<Instant>,
     /// frames descartados por quedarse a medias (diagnóstico por carril).
     pub dropped: u32,
 }
 
 impl Asm {
-    /// Mete un fragmento. Devuelve el JPEG completo cuando cierra el frame.
+    /// Mete un fragmento. Devuelve el JPEG/H.264 completo cuando cierra el frame.
     pub fn push(&mut self, frame: u16, idx: u16, total: u16, payload: &[u8]) -> Option<Vec<u8>> {
-        if total == 0 || total > VIDEO_FRAG_MAX as u16 || idx >= total {
+        if total == 0
+            || total > VIDEO_FRAG_MAX as u16
+            || idx >= total
+            || payload.len() > VIDEO_FRAG_PAYLOAD
+        {
             return None;
         }
-        if !self.started {
+        let now = Instant::now();
+        // Si pasó >1.2 s sin fragmentos, la sesión anterior acabó: aceptar
+        // cualquier `frame` nuevo aunque sea menor que el último visto.
+        let stale = self
+            .last_at
+            .is_some_and(|t| now.duration_since(t) > Duration::from_millis(1200));
+        self.last_at = Some(now);
+        if stale || !self.started {
+            if self.started && self.have < self.total as u32 {
+                self.dropped += 1;
+                STATS.rx_incomplete.fetch_add(1, Ordering::Relaxed);
+            }
             self.begin(frame, total);
         } else if frame != self.frame {
             if self.have < self.total as u32 {
@@ -268,34 +312,55 @@ impl Asm {
         } else if total != self.total {
             return None; // cabecera mentirosa para el mismo frame
         }
-        let slot = &mut self.slots[idx as usize];
-        if slot.is_empty() {
+        let i = idx as usize;
+        if !self.got[i] {
+            self.got[i] = true;
             self.have += 1;
         }
-        slot.clear();
-        slot.extend_from_slice(payload);
+        let off = i * VIDEO_FRAG_PAYLOAD;
+        self.buf[off..off + payload.len()].copy_from_slice(payload);
+        self.lens[i] = payload.len() as u16;
         if self.have >= self.total as u32 {
             return Some(self.take());
         }
         None
     }
 
-    /// Reinicia el ensamblador para un frame nuevo.
+    pub fn reset(&mut self) {
+        self.started = false;
+        self.have = 0;
+        self.total = 0;
+        self.last_at = None;
+        self.buf = Vec::new();
+        self.lens = Vec::new();
+        self.got = Vec::new();
+    }
+
+    /// Reinicia el ensamblador para un frame nuevo reutilizando la capacidad ya reservada.
     fn begin(&mut self, frame: u16, total: u16) {
+        let t = total as usize;
         self.started = true;
         self.frame = frame;
         self.total = total;
         self.have = 0;
-        self.slots.clear();
-        self.slots.resize(total as usize, Vec::new());
+        let need = t * VIDEO_FRAG_PAYLOAD;
+        if self.buf.len() < need {
+            self.buf.resize(need, 0);
+        }
+        self.lens.clear();
+        self.lens.resize(t, 0);
+        self.got.clear();
+        self.got.resize(t, false);
     }
 
-    /// Extrae el JPEG montado y reinicia el estado.
+    /// Extrae el frame montado y reinicia el estado.
     fn take(&mut self) -> Vec<u8> {
-        let cap: usize = self.slots.iter().map(|s| s.len()).sum();
+        let t = self.total as usize;
+        let cap: usize = self.lens.iter().map(|&l| l as usize).sum();
         let mut out = Vec::with_capacity(cap);
-        for s in self.slots.drain(..) {
-            out.extend_from_slice(&s);
+        for (i, &len) in self.lens.iter().take(t).enumerate() {
+            let off = i * VIDEO_FRAG_PAYLOAD;
+            out.extend_from_slice(&self.buf[off..off + len as usize]);
         }
         self.have = 0;
         self.total = 0;
@@ -325,6 +390,8 @@ struct DecJob {
     key: DecKey,
     frame: u16,
     data: Vec<u8>,
+    /// true = vaciar y cerrar el decodificador de este carril (VIDEO_STOP)
+    reset: bool,
 }
 
 fn is_jpeg(data: &[u8]) -> bool {
@@ -335,7 +402,7 @@ fn is_jpeg(data: &[u8]) -> bool {
 static JOB_READY: Condvar = Condvar::new();
 static PIC_READY: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
-fn signal_picture() {
+pub fn signal_picture() {
     *PIC_READY.0.lock().unwrap_or_else(|e| e.into_inner()) = true;
     PIC_READY.1.notify_one();
 }
@@ -427,10 +494,18 @@ fn decode_loop(peers: Peers) {
             q.pop_front()
         };
         let Some(job) = job else {
-            // 10 s sin vídeo: soltar los decodificadores (RAM)
+            // 10 s sin vídeo: soltar los decodificadores y la capacidad de la cola (RAM)
             lanes = Decoders::default();
+            if let Ok(mut q) = decode_q().lock() {
+                q.shrink_to_fit();
+            }
             continue;
         };
+        if job.reset {
+            #[cfg(windows)]
+            lanes.remove(&job.key);
+            continue;
+        }
         let decoded = if is_jpeg(&job.data) {
             decode_jpeg(&job.data).map(Some)
         } else {
@@ -442,12 +517,11 @@ fn decode_loop(peers: Peers) {
                 if frame.w == 0 || frame.h == 0 {
                     continue;
                 }
-                // Guardar RGB crudo (la imagen de Slint se construye en el
-                // hilo de UI — ver nota de arquitectura arriba).
+                // Guardar como Arc<[u8]>: cero copias al pasar a `video-ui` y a la UI.
+                let arc: Arc<[u8]> = Arc::from(frame.rgb);
                 let mut g = peers.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(p) = g.get_mut(&job.key.id) {
-                    p.video_lane_mut(job.key.lane)
-                        .store(frame.w, frame.h, &frame.rgb);
+                    p.video_lane_mut(job.key.lane).store(frame.w, frame.h, arc);
                     STATS.rx_frames.fetch_add(1, Ordering::Relaxed);
                     rx_n += 1;
                 }
@@ -504,16 +578,48 @@ pub fn rx_datagram(p: &[u8], peers: &Peers, id: EndpointId) {
         if is_jpeg(&data) {
             // JPEG: cada frame es independiente, solo importa el último
             q.retain(|j| j.key != key);
-        } else if q.iter().filter(|j| j.key == key).count() >= 4 {
-            // H.264 atrasado: tirar la cola; el hueco hace esperar al IDR
+        } else if q.iter().filter(|j| j.key == key).count() >= 2 {
+            // H.264 atrasado (>=2 frames): vaciar cola para mantener el retardo al mínimo
             q.retain(|j| j.key != key);
         }
         if q.len() >= DECODE_Q_CAP * 2 {
             q.pop_front(); // techo de RAM
         }
-        q.push_back(DecJob { key, frame, data });
+        q.push_back(DecJob {
+            key,
+            frame,
+            data,
+            reset: false,
+        });
         JOB_READY.notify_one();
     }
+}
+
+/// Señal inmediata `VIDEO_STOP`: el par dejó de compartir pantalla o cámara.
+/// Limpia el mosaico y suelta el decodificador H.264 al instante.
+pub fn rx_stop(p: &[u8], peers: &Peers, id: EndpointId) {
+    let Some(lane) = decode_video_stop(p) else {
+        return;
+    };
+    {
+        let mut g = peers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(peer) = g.get_mut(&id) {
+            peer.video_lane_mut(lane).clear();
+        }
+    }
+    let key = DecKey { id, lane };
+    {
+        let mut q = decode_q().lock().unwrap_or_else(|e| e.into_inner());
+        q.retain(|j| j.key != key);
+        q.push_back(DecJob {
+            key,
+            frame: 0,
+            data: Vec::new(),
+            reset: true,
+        });
+        JOB_READY.notify_one();
+    }
+    signal_picture();
 }
 
 // ---------------------------------------------------------------------------
@@ -536,8 +642,10 @@ impl ShareCtl {
         self.stop.store(true, Ordering::Relaxed);
         if self.lane == Lane::Screen {
             STATS.active_screen.store(false, Ordering::Relaxed);
+            STATS.tx_fps_screen.store(0, Ordering::Relaxed);
         } else {
             STATS.active_camera.store(false, Ordering::Relaxed);
+            STATS.tx_fps_camera.store(0, Ordering::Relaxed);
         }
     }
 }
@@ -602,6 +710,20 @@ fn describe(t: &ShareTarget) -> String {
     }
 }
 
+fn send_video_stop(peers: &Peers, lane: Lane) {
+    let stop_pkt = bytes::Bytes::copy_from_slice(&encode_video_stop(lane));
+    let conns: Vec<Connection> = {
+        let g = peers.lock().unwrap_or_else(|e| e.into_inner());
+        g.values().map(|p| p.conn.clone()).collect()
+    };
+    // Enviar 3 veces rápidas para fiabilidad sobre datagramas QUIC
+    for _ in 0..3 {
+        for c in &conns {
+            let _ = c.send_datagram(stop_pkt.clone());
+        }
+    }
+}
+
 fn send_loop(
     peers: Peers,
     cap: capture::CapSession,
@@ -611,11 +733,15 @@ fn send_loop(
     fps: u8,
 ) {
     crate::jitter::boost_net_thread();
-    let mut frame_id: u16 = 0;
+    // Saltar 100 IDs al arrancar: nunca choca con la sesión anterior
+    let mut frame_id: u16 = NEXT_FRAME_ID.fetch_add(100, Ordering::Relaxed);
     let mut pkt = vec![0u8; VIDEO_FRAG_HDR + VIDEO_FRAG_PAYLOAD];
     let mut sent_t0 = Instant::now();
     let mut sent_n: u64 = 0;
     let mut codec = Codec::new(quality, fps);
+    let mut prev_peer_ids: Vec<EndpointId> = Vec::new();
+    let mut peer_ids: Vec<EndpointId> = Vec::with_capacity(10);
+    let mut conns: Vec<Connection> = Vec::with_capacity(10);
     while !stop.load(Ordering::Relaxed) {
         let Some(mut frame) = cap.recv_timeout(Duration::from_millis(500)) else {
             if cap.ended() {
@@ -631,18 +757,33 @@ fn send_loop(
         if frame.rgb.is_empty() {
             continue;
         }
-        // conexiones actuales (lock corto, como el hilo de voz)
-        let conns: Vec<Connection> = {
+        // conexiones actuales (lock corto y sin reservar Vec por frame)
+        peer_ids.clear();
+        conns.clear();
+        {
             let g = peers.lock().unwrap_or_else(|e| e.into_inner());
-            g.values().map(|p| p.conn.clone()).collect()
-        };
+            for (&id, p) in g.iter() {
+                peer_ids.push(id);
+                conns.push(p.conn.clone());
+            }
+        }
+        peer_ids.sort();
         if conns.is_empty() {
+            prev_peer_ids.clear();
             continue; // nadie: ni se codifica ni se envía
         }
+        // Si entra alguien nuevo mientras compartimos, forzar SPS+PPS+IDR
+        // para que vea la imagen en <1 s en vez de esperar.
+        if !prev_peer_ids.is_empty() && peer_ids.iter().any(|id| !prev_peer_ids.contains(id)) {
+            codec.reset_for_keyframe();
+        }
+        prev_peer_ids.clear();
+        prev_peer_ids.extend_from_slice(&peer_ids);
         for unit in codec.encode(&frame) {
             // el número avanza aunque se descarte: así el receptor ve el hueco
             let id = frame_id;
             frame_id = frame_id.wrapping_add(1);
+            NEXT_FRAME_ID.store(frame_id.wrapping_add(1), Ordering::Relaxed);
             let frags = fragment(&unit);
             if unit.len() > VIDEO_FRAME_MAX || frags.is_empty() {
                 STATS.enc_dropped.fetch_add(1, Ordering::Relaxed);
@@ -665,8 +806,7 @@ fn send_loop(
                         }
                     }
                 }
-                // ráfagas de 8 KB con 1 ms entre ellas: antes se esperaba
-                // tras CADA trozo y un frame de 50 KB tardaba 40 ms en salir
+                // ráfagas de 32 KB con 1 ms entre ellas (keyframes rápidos sin saturar UDP)
                 if idx % BURST == BURST - 1 && idx + 1 < frags.len() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
@@ -685,6 +825,15 @@ fn send_loop(
             sent_n = 0;
         }
     }
+    send_video_stop(&peers, lane);
+    if lane == Lane::Screen {
+        STATS.active_screen.store(false, Ordering::Relaxed);
+        STATS.tx_fps_screen.store(0, Ordering::Relaxed);
+    } else {
+        STATS.active_camera.store(false, Ordering::Relaxed);
+        STATS.tx_fps_camera.store(0, Ordering::Relaxed);
+    }
+    log::info(&format!("vídeo: carril {} detenido", lane.name_es()));
 }
 
 // ---------------------------------------------------------------------------
@@ -696,15 +845,14 @@ fn send_loop(
 // ---------------------------------------------------------------------------
 
 /// Carril de vídeo recibido de un participante. El último frame decodificado
-/// vive como RGB crudo (la conversión a imagen de Slint ocurre en el hilo de
-/// UI: ver nota de arquitectura al principio del archivo).
-#[derive(Default)]
+/// vive como `Arc<[u8]>` RGB8: cero copias al entregarlo al hilo de UI y
+/// liberación inmediata al parar.
 pub struct PeerVideoLane {
     pub asm: Asm,
     pub w: u32,
     pub h: u32,
-    /// último frame decodificado (RGB8), reemplazado en cada frame nuevo
-    pub rgb: Vec<u8>,
+    /// último frame decodificado (RGB8 compartido, 8 bytes al clonar)
+    pub rgb: Arc<[u8]>,
     pub frames: u64,
     /// generación: avanza con cada frame guardado (el hilo de UI solo
     /// reconstruye la imagen cuando cambia — 0 trabajo si no hay vídeo)
@@ -712,15 +860,43 @@ pub struct PeerVideoLane {
     pub last_at: Option<Instant>,
 }
 
+fn empty_rgb() -> Arc<[u8]> {
+    static EMPTY: OnceLock<Arc<[u8]>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from(&[][..])).clone()
+}
+
+impl Default for PeerVideoLane {
+    fn default() -> Self {
+        Self {
+            asm: Asm::default(),
+            w: 0,
+            h: 0,
+            rgb: empty_rgb(),
+            frames: 0,
+            gen: 0,
+            last_at: None,
+        }
+    }
+}
+
 impl PeerVideoLane {
-    fn store(&mut self, w: u32, h: u32, rgb: &[u8]) {
+    fn store(&mut self, w: u32, h: u32, rgb: Arc<[u8]>) {
         self.w = w;
         self.h = h;
-        self.rgb.clear();
-        self.rgb.extend_from_slice(rgb);
+        self.rgb = rgb;
         self.frames += 1;
         self.gen += 1;
         self.last_at = Some(Instant::now());
+    }
+
+    fn clear(&mut self) {
+        self.asm.reset();
+        self.w = 0;
+        self.h = 0;
+        self.rgb = empty_rgb();
+        self.frames = 0;
+        self.gen += 1;
+        self.last_at = None;
     }
 }
 
@@ -743,15 +919,16 @@ impl Peer {
     }
 }
 
-/// Un frame recibido listo para pintar, extraído bajo un lock CORTO (copia de
-/// los bytes; la imagen de Slint se construye aparte, en el hilo de UI).
+/// Un frame recibido listo para pintar, extraído bajo un lock CORTO (clona solo
+/// el puntero `Arc<[u8]>`: 8 bytes en vez de 6 MB en 1080p).
 #[derive(Clone)]
 pub struct RxFrame {
     pub id: EndpointId,
     pub lane: Lane,
     pub w: u32,
     pub h: u32,
-    pub rgb: Vec<u8>,
+    pub rgb: Arc<[u8]>,
+    pub gen: u64,
     pub name: String,
     pub cam_hidden: bool,
     /// Último frame hace cuánto (para «congelado» en el mosaico futuro).
@@ -761,7 +938,7 @@ pub struct RxFrame {
 
 /// Extrae los frames RECIBIDOS cuyo `gen` cambió desde la última vez que se
 /// preguntó (el hilo de UI pasa su propio registro de generaciones). Lock
-/// corto: copia y suelta.
+/// corto: solo clona punteros `Arc`.
 pub fn collect_changed(
     peers: &Peers,
     seen: &mut std::collections::HashMap<(EndpointId, u8), u64>,
@@ -783,6 +960,7 @@ pub fn collect_changed(
                     w: l.w,
                     h: l.h,
                     rgb: l.rgb.clone(),
+                    gen: l.gen,
                     name: p.name.clone(),
                     cam_hidden: p.video.cam_hidden,
                     last_at: l.last_at,
@@ -1094,5 +1272,45 @@ mod tests {
         assert!(v > 0, "la voz debe quedar en el jitter");
         assert_eq!(c, N, "los 300 frames de vídeo deben cerrarse");
         assert!(d > 0, "el escritorio debe quedar en su jitter");
+    }
+
+    #[test]
+    fn video_stop_y_reinicio_3x_sin_quedar_en_negro() {
+        // Verifica la regresión 5.9: parar y volver a compartir 3 veces seguidas
+        // usando `encode_video_stop`/`decode_video_stop` + avance de `frame_id`
+        // y reseteo limpio de `Asm`.
+        let mut pkt = vec![0u8; VIDEO_FRAG_HDR + VIDEO_FRAG_PAYLOAD];
+        let mut asm = Asm::default();
+        for round in 0..3u16 {
+            let fid = NEXT_FRAME_ID.fetch_add(100, Ordering::Relaxed);
+            let jpeg = encode_jpeg(&frame(64, 48, 80 + round as u8 * 40), 75).unwrap();
+            let frags = fragment(&jpeg);
+            let mut closed = None;
+            for (i, fr) in frags.iter().enumerate() {
+                let n = crate::protocol::write_video_frag(
+                    &mut pkt,
+                    Lane::Screen,
+                    fid,
+                    i as u16,
+                    frags.len() as u16,
+                    fr,
+                );
+                let (_, f, idx, total, payload) =
+                    crate::protocol::decode_video_frag(&pkt[..n]).unwrap();
+                if let Some(j) = asm.push(f, idx, total, payload) {
+                    closed = Some(j);
+                }
+            }
+            assert_eq!(closed.expect("frame cierra en cada reinicio"), jpeg);
+            let stop_b = encode_video_stop(Lane::Screen);
+            assert_eq!(
+                crate::protocol::decode_video_stop(&stop_b),
+                Some(Lane::Screen)
+            );
+            asm.reset();
+        }
+        // Incluso si el frame_id reiniciase a 1 tras reset(), el ensamblador acepta
+        let out = asm.push(1, 0, 1, &[0xFF, 0xD8, 0x01]);
+        assert!(out.is_some());
     }
 }

@@ -1,0 +1,96 @@
+name: qa
+
+# Suite completa de QA automatizado: compila, ejecuta todos los tests E2E y
+# unitarios, lanza el .exe real en perfiles temporales, mide arranque/RAM/CPU,
+# toma capturas PNG de las pantallas clave y genera el informe de la checklist.
+# Se lanza siempre a mano: GitHub → Actions → qa → Run workflow.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  qa:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Leer versión del proyecto
+        shell: pwsh
+        run: |
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -match '(?m)^version\s*=\s*"([^"]+)"') { $ver = $Matches[1] } else { $ver = "dev" }
+          Write-Output "EXE_VER=$ver" >> $env:GITHUB_ENV
+          Write-Output "EXE_PATH=dist/WalkieRust-v$ver.exe" >> $env:GITHUB_ENV
+
+      - name: Formato (cargo fmt --check)
+        run: |
+          rustup component add rustfmt
+          cargo fmt --check
+
+      - name: Clippy (informativo)
+        continue-on-error: true
+        run: |
+          rustup component add clippy
+          cargo clippy --all-targets --locked
+
+      # Se captura el código de salida para que run_qa.py genere siempre el informe
+      # completo con los fallos mapeados a la checklist.
+      - name: Ejecutar tests unitarios y E2E (iroh)
+        id: tests
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cargo test --locked -- --test-threads=2 2>&1 | Tee-Object qa_test.log
+          $rc = $LASTEXITCODE
+          Write-Output "test_exit=$rc" >> $env:GITHUB_OUTPUT
+          if ($rc -ne 0) {
+            Select-String -Path qa_test.log -Pattern 'panicked at|^error|FAILED$' -Context 0,1 |
+              Select-Object -First 12 |
+              ForEach-Object { "::error::$($_.Line) $($_.Context.PostContext)" }
+            exit $rc
+          }
+
+      - name: Compilar versión release
+        shell: pwsh
+        run: |
+          cargo build --release --locked
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/WalkieRust.exe $env:EXE_PATH
+
+      - name: Ejecutar QA real del .exe y capturas de pantalla
+        id: qa_run
+        shell: pwsh
+        if: always() && hashFiles('dist/WalkieRust-v*.exe') != ''
+        run: |
+          python qa/run_qa.py `
+            --exe "$env:EXE_PATH" `
+            --test-log qa_test.log `
+            --out-dir dist/qa `
+            --version "$env:EXE_VER"
+
+      - name: Publicar resumen en GitHub Step Summary
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path dist/qa/resumen.md) {
+            Get-Content dist/qa/resumen.md -Raw | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          } else {
+            "## QA sin resumen (la compilación falló antes de ejecutar run_qa.py)" | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          }
+
+      - name: Subir informe, capturas y ejecutable
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: WalkieRust-${{ env.EXE_VER }}-qa
+          path: |
+            dist/qa/**
+            qa_test.log
+            dist/WalkieRust-v*.exe
+          if-no-files-found: warn

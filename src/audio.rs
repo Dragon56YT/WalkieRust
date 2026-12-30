@@ -199,8 +199,10 @@ pub struct Engine {
     side_ring: Arc<Spsc>, // Beta 0.11 · Sidetone: copia local del micro a la mezcla
     test_ring: Arc<Spsc>,
     aec_ref_ring: Arc<Spsc>,
-    input: Mutex<Option<String>>, // None = predeterminado
+    input: Mutex<Option<String>>, // None = predeterminado (preferencia del usuario)
     output: Mutex<Option<String>>,
+    fallback_in: AtomicBool, // true si el micro preferido se desconectó (usa predeterminado temporalmente)
+    fallback_out: AtomicBool,
     in_stream: Mutex<Option<SendStream>>,
     out_stream: Mutex<Option<SendStream>>,
     sender_thread: Mutex<Option<std::thread::Thread>>,
@@ -226,6 +228,8 @@ impl Engine {
             aec_ref_ring: Arc::new(Spsc::new(AEC_REF_CAP)),
             input: Mutex::new(None),
             output: Mutex::new(None),
+            fallback_in: AtomicBool::new(false),
+            fallback_out: AtomicBool::new(false),
             in_stream: Mutex::new(None),
             out_stream: Mutex::new(None),
             sender_thread: Mutex::new(None),
@@ -303,9 +307,11 @@ impl Engine {
             ch
         };
         if in_changed {
+            self.fallback_in.store(false, Ordering::Relaxed);
             self.ctl.rebuild_in.store(true, Ordering::Relaxed);
         }
         if out_changed {
+            self.fallback_out.store(false, Ordering::Relaxed);
             self.ctl.rebuild_out.store(true, Ordering::Relaxed);
         }
         self.ctl.wake_ctl();
@@ -490,19 +496,42 @@ fn control(e: Arc<Engine>) {
             }
         }
 
-        // Revisar desconexiones y cambios de dispositivo predeterminado de Windows
-        // cada 1,5 s solo cuando hay audio activo (en reposo, 0 sondeos).
+        // Revisar desconexiones, reconexión de auriculares y cambios de
+        // dispositivo predeterminado cada 1,5 s solo con audio activo.
         if (want_in || want_out) && last_check.elapsed() >= Duration::from_millis(1500) {
             last_check = std::time::Instant::now();
             match e.current_input() {
                 Some(want) => {
-                    if !Engine::list_inputs().iter().any(|n| n == &want) {
-                        let msg = "micrófono desconectado: se pasa al predeterminado".to_string();
+                    let present = Engine::list_inputs().iter().any(|n| n == &want);
+                    let in_fb = e.fallback_in.load(Ordering::Relaxed);
+                    if !present && !in_fb {
+                        // NO borramos `e.input`: recordamos los auriculares
+                        // preferidos para volver a ellos automáticamente al
+                        // reconectarlos (fix 3.10).
+                        e.fallback_in.store(true, Ordering::Relaxed);
+                        let msg = format!(
+                            "micrófono '{want}' desconectado: usando predeterminado hasta que vuelva"
+                        );
                         log::warn(&msg);
                         crate::diag::event(&msg);
                         let _ = e.errs.send(msg);
-                        *e.input.lock().unwrap() = None;
                         if want_in {
+                            e.ctl.rebuild_in.store(true, Ordering::Relaxed);
+                        }
+                    } else if present && in_fb {
+                        e.fallback_in.store(false, Ordering::Relaxed);
+                        let msg = format!("micrófono '{want}' reconectado");
+                        log::info(&msg);
+                        crate::diag::event(&msg);
+                        let _ = e.errs.send(msg);
+                        if want_in {
+                            e.ctl.rebuild_in.store(true, Ordering::Relaxed);
+                        }
+                    } else if !present && in_fb && want_in {
+                        let def_now = cpal::default_host()
+                            .default_input_device()
+                            .and_then(|d| d.name().ok());
+                        if def_now.is_some() && def_now != opened_in_name {
                             e.ctl.rebuild_in.store(true, Ordering::Relaxed);
                         }
                     }
@@ -525,13 +554,33 @@ fn control(e: Arc<Engine>) {
             }
             match e.current_output() {
                 Some(want) => {
-                    if !Engine::list_outputs().iter().any(|n| n == &want) {
-                        let msg = "salida desconectada: se pasa a la predeterminada".to_string();
+                    let present = Engine::list_outputs().iter().any(|n| n == &want);
+                    let out_fb = e.fallback_out.load(Ordering::Relaxed);
+                    if !present && !out_fb {
+                        e.fallback_out.store(true, Ordering::Relaxed);
+                        let msg = format!(
+                            "salida '{want}' desconectada: usando predeterminada hasta que vuelva"
+                        );
                         log::warn(&msg);
                         crate::diag::event(&msg);
                         let _ = e.errs.send(msg);
-                        *e.output.lock().unwrap() = None;
                         if want_out {
+                            e.ctl.rebuild_out.store(true, Ordering::Relaxed);
+                        }
+                    } else if present && out_fb {
+                        e.fallback_out.store(false, Ordering::Relaxed);
+                        let msg = format!("salida '{want}' reconectada");
+                        log::info(&msg);
+                        crate::diag::event(&msg);
+                        let _ = e.errs.send(msg);
+                        if want_out {
+                            e.ctl.rebuild_out.store(true, Ordering::Relaxed);
+                        }
+                    } else if !present && out_fb && want_out {
+                        let def_now = cpal::default_host()
+                            .default_output_device()
+                            .and_then(|d| d.name().ok());
+                        if def_now.is_some() && def_now != opened_out_name {
                             e.ctl.rebuild_out.store(true, Ordering::Relaxed);
                         }
                     }
@@ -565,7 +614,11 @@ fn control(e: Arc<Engine>) {
 
 fn build_input(e: &Arc<Engine>) -> Result<(SendStream, String)> {
     let host = cpal::default_host();
-    let want_in = e.current_input();
+    let want_in = if e.fallback_in.load(Ordering::Relaxed) {
+        None
+    } else {
+        e.current_input()
+    };
     let mic = match &want_in {
         Some(name) => host
             .input_devices()
@@ -573,6 +626,14 @@ fn build_input(e: &Arc<Engine>) -> Result<(SendStream, String)> {
             .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name.as_str()))),
         None => host.default_input_device(),
     };
+    let mic = mic.or_else(|| {
+        if want_in.is_some() {
+            e.fallback_in.store(true, Ordering::Relaxed);
+            host.default_input_device()
+        } else {
+            None
+        }
+    });
     let mic = mic.context("no hay micrófono")?;
     let dev_name = mic.name().unwrap_or_else(|_| "desconocido".into());
     let in_cfg = mic.default_input_config()?;
@@ -703,7 +764,11 @@ fn audio_notice(what: &str, detail: &str) -> String {
 
 fn build_output(e: &Arc<Engine>) -> Result<(SendStream, String)> {
     let host = cpal::default_host();
-    let want_out = e.current_output();
+    let want_out = if e.fallback_out.load(Ordering::Relaxed) {
+        None
+    } else {
+        e.current_output()
+    };
     let speaker = match &want_out {
         Some(name) => host
             .output_devices()
@@ -711,6 +776,14 @@ fn build_output(e: &Arc<Engine>) -> Result<(SendStream, String)> {
             .and_then(|mut ds| ds.find(|d| d.name().ok().as_deref() == Some(name.as_str()))),
         None => host.default_output_device(),
     };
+    let speaker = speaker.or_else(|| {
+        if want_out.is_some() {
+            e.fallback_out.store(true, Ordering::Relaxed);
+            host.default_output_device()
+        } else {
+            None
+        }
+    });
     let speaker = speaker.context("no hay salida de audio")?;
     let dev_name = speaker.name().unwrap_or_else(|_| "desconocido".into());
     let out_cfg = speaker.default_output_config()?;
@@ -959,7 +1032,7 @@ fn sender(
                 set_f32(&ctl.mic_level, 0.0);
                 was_active = false;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(120));
             continue;
         }
         was_active = true;
@@ -1113,7 +1186,7 @@ fn sender(
                 let enc = encoder.get_or_insert_with(|| {
                     let mut e = OpusEncoder::new(RATE as i32, 1, Application::Voip)
                         .expect("opus encoder 48kHz mono");
-                    e.bitrate_bps = 48_000;
+                    e.bitrate_bps = 64_000;
                     e.complexity = 5;
                     e.use_inband_fec = true;
                     e.packet_loss_perc = loss_pct.max(5) as i32;
@@ -1180,8 +1253,8 @@ fn sender(
             let enc = encoder.get_or_insert_with(|| {
                 let mut e = OpusEncoder::new(RATE as i32, 1, Application::Voip)
                     .expect("opus encoder 48kHz mono");
-                e.bitrate_bps = 48_000;
-                e.complexity = 5; // excelente calidad con muy bajo CPU
+                e.bitrate_bps = 64_000;
+                e.complexity = 5; // excelente calidad de voz con muy bajo CPU
                 e.use_inband_fec = true;
                 e.packet_loss_perc = 5;
                 e.use_dtx = true;
@@ -1229,7 +1302,7 @@ fn mixer(
         let ringing = ctl.ringing.load(Ordering::Relaxed);
         if !in_call && !test && !ringing {
             test_ring.clear();
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(120));
             continue;
         }
 
@@ -1256,6 +1329,12 @@ fn mixer(
         if in_call {
             let master = get_f32(&ctl.master_vol).clamp(0.0, 2.0);
             let auto_level = ctl.auto_level.load(Ordering::Relaxed);
+            let dv = if ctl.desk_muted.load(Ordering::Relaxed) {
+                0.0
+            } else {
+                get_f32(&ctl.desk_vol).clamp(0.0, 2.0)
+            };
+            // Un solo lock de `peers` para voz + audio de escritorio (mitad de contención).
             let mut g = peers.lock().unwrap();
             // Beta 6 QoL: si alguien está en modo SOLO, el resto se agacha al 15 %.
             let solo_any = g.values().any(|p| p.solo);
@@ -1286,31 +1365,18 @@ fn mixer(
                     acc += s * s;
                 }
                 p.level = (acc / CHUNK as f32).sqrt();
-            }
-        }
 
-        // Beta 0.11 · Fase 5: audio de escritorio de cada participante. Va por
-        // su PROPIO carril (jitter independiente, §1.5): NO pasa por el volumen
-        // por persona, ni por SOLO ni por silencio de voz — su volumen es el
-        // exclusivo del escritorio. El ensordecido/ESPERA acalla también el
-        // escritorio (quien ensordece no quiere oír NADA).
-        if in_call {
-            let dv = if ctl.desk_muted.load(Ordering::Relaxed) {
-                0.0
-            } else {
-                get_f32(&ctl.desk_vol).clamp(0.0, 2.0)
-            };
-            let mut g = peers.lock().unwrap();
-            for p in g.values_mut() {
-                if dv > 0.0 {
-                    for m in mix.iter_mut() {
-                        *m += p.desk.pop() * dv;
-                    }
-                } else {
-                    // volumen a cero o silenciado: drenar una trama para que
-                    // el jitter no crezca (pop devuelve 0.0 si está vacío)
-                    for _ in 0..CHUNK {
-                        let _ = p.desk.pop();
+                // Audio de escritorio: carril independiente (§1.5). Solo itera
+                // si realmente hay audio de escritorio en cola (0 coste en llamadas de solo voz).
+                if !p.desk.is_idle() {
+                    if dv > 0.0 {
+                        for m in mix.iter_mut() {
+                            *m += p.desk.pop() * dv;
+                        }
+                    } else {
+                        for _ in 0..CHUNK {
+                            let _ = p.desk.pop();
+                        }
                     }
                 }
             }

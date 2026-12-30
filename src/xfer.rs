@@ -18,7 +18,7 @@ use std::sync::mpsc::Sender as StdSender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-pub const CHUNK_BYTES: usize = 32 * 1024;
+pub const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_HDR_BYTES: usize = 2048;
 
 static NEXT_XFER_ID: AtomicU64 = AtomicU64::new(1);
@@ -28,6 +28,15 @@ pub fn next_id() -> u64 {
 }
 
 pub type CancelMap = Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingDecision {
+    AcceptDefault,
+    SaveAs,
+    Reject,
+}
+
+pub type PendingMap = Arc<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<IncomingDecision>>>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileHeader {
@@ -286,6 +295,8 @@ pub fn spawn_send_file(
             });
             let mut sent = 0u64;
             let mut last_report = 0u64;
+            let report_step = (size / 200).max(128 * 1024);
+            let mut chunk_n = 0u32;
             while let Some(res_chunk) = chunk_rx.recv().await {
                 if cancel.load(Ordering::Relaxed) {
                     anyhow::bail!("envío cancelado");
@@ -305,7 +316,7 @@ pub fn spawn_send_file(
                     anyhow::bail!("conexión de envío perdida");
                 }
                 sent += chunk.len() as u64;
-                if sent - last_report >= 64 * 1024 || sent == size {
+                if sent - last_report >= report_step || sent == size {
                     last_report = sent;
                     let _ = ui.send(UiEvent::Transfer {
                         id: xid,
@@ -318,9 +329,12 @@ pub fn spawn_send_file(
                         incoming: false,
                     });
                 }
-                // Ceder el bucle de Tokio y espaciar brevemente para proteger la voz.
-                tokio::task::yield_now().await;
-                tokio::time::sleep(Duration::from_millis(2)).await;
+                // Ceder el bucle de Tokio para proteger la voz (prioridad QUIC -10)
+                // sin frenar un archivo de 1 GB a 2 MB/s.
+                chunk_n = chunk_n.wrapping_add(1);
+                if chunk_n.is_multiple_of(4) {
+                    tokio::task::yield_now().await;
+                }
             }
             for mut s in streams {
                 let _ = s.finish();
@@ -483,7 +497,10 @@ pub fn spawn_send_bytes(
     });
 }
 
-/// Recibe un archivo/imagen en streaming (32 KB), comprueba BLAKE3 y guarda en `Descargas\WalkieRust\`.
+/// Recibe un archivo/imagen en streaming (32 KB): primero muestra oferta en el
+/// chat para que el usuario elija Guardar, Guardar como… o Rechazar.
+/// Gracias al control de flujo QUIC, el emisor espera sin llenar la RAM.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_recv_file(
     from_name: String,
     mut stream: RecvStream,
@@ -491,6 +508,7 @@ pub fn spawn_recv_file(
     dest_dir: PathBuf,
     ui: StdSender<UiEvent>,
     cancels: CancelMap,
+    pending: PendingMap,
 ) {
     tokio::spawn(async move {
         let mut len_buf = [0u8; 2];
@@ -508,33 +526,76 @@ pub fn spawn_recv_file(
         let Ok(hdr) = serde_json::from_slice::<FileHeader>(&hdr_buf) else {
             return;
         };
-        if hdr.size == 0 || hdr.size > max_bytes {
-            let _ = ui.send(UiEvent::Note(
-                format!(
-                    "{from_name} intentó enviar '{}' ({}) pero supera tu límite ({}).",
-                    hdr.name,
-                    format_size(hdr.size),
-                    format_size(max_bytes)
-                ),
-                false,
-            ));
+        if hdr.size == 0 {
             return;
         }
         let safe_name = sanitize_filename(&hdr.name);
-        if std::fs::create_dir_all(&dest_dir).is_err() {
-            let _ = ui.send(UiEvent::Note(
-                "No pude crear la carpeta de descargas.".into(),
-                false,
-            ));
-            return;
-        }
-        let final_path = unique_dest_path(&dest_dir, &safe_name);
-        // Sufijo añadido (NO sustitución de extensión): "foto.png" ->
-        // "foto.png.wrpart". Antes, `with_extension("wrpart")` hacía que
-        // "foto.png" y "foto.jpg" simultáneos compartieran el mismo temporal
-        // y se corrompieran entre sí (bug-hunt beta7, A-3).
-        let part_path = PathBuf::from(format!("{}.wrpart", final_path.display()));
+        let over_limit = hdr.size > max_bytes;
         let xid = next_id();
+        let (dec_tx, dec_rx) = tokio::sync::oneshot::channel();
+        pending.lock().unwrap().insert(xid, dec_tx);
+        let _ = ui.send(UiEvent::IncomingFileOffer {
+            id: xid,
+            from: from_name.clone(),
+            name: safe_name.clone(),
+            size_txt: format_size(hdr.size),
+            kind: hdr.kind.clone(),
+            over_limit,
+        });
+        let _ = ui.send(UiEvent::Note(
+            format!(
+                "{from_name} quiere enviarte {safe_name} ({}). Elige en el chat.",
+                format_size(hdr.size)
+            ),
+            true,
+        ));
+
+        let decision = match tokio::time::timeout(Duration::from_secs(300), dec_rx).await {
+            Ok(Ok(d)) => d,
+            _ => IncomingDecision::Reject,
+        };
+        pending.lock().unwrap().remove(&xid);
+        let _ = ui.send(UiEvent::RemoveFileOffer(xid));
+
+        let final_path = match decision {
+            IncomingDecision::Reject => {
+                let _ = stream.stop(0u32.into());
+                let _ = ui.send(UiEvent::Note(format!("Rechazado {safe_name}."), false));
+                return;
+            }
+            IncomingDecision::AcceptDefault => {
+                if std::fs::create_dir_all(&dest_dir).is_err() {
+                    let _ = stream.stop(0u32.into());
+                    let _ = ui.send(UiEvent::Note(
+                        "No pude crear la carpeta de descargas.".into(),
+                        false,
+                    ));
+                    return;
+                }
+                unique_dest_path(&dest_dir, &safe_name)
+            }
+            IncomingDecision::SaveAs => {
+                let name_for_dlg = safe_name.clone();
+                let chosen =
+                    tokio::task::spawn_blocking(move || pick_save_path_dialog(&name_for_dlg))
+                        .await
+                        .ok()
+                        .flatten();
+                match chosen {
+                    Some(p) => p,
+                    None => {
+                        let _ = stream.stop(0u32.into());
+                        let _ = ui.send(UiEvent::Note(
+                            format!("Descarga de {safe_name} cancelada."),
+                            false,
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+
+        let part_path = PathBuf::from(format!("{}.wrpart", final_path.display()));
         let cancel = register_cancel(&cancels, xid);
 
         let res = async {
@@ -543,6 +604,7 @@ pub fn spawn_recv_file(
             let mut buf = vec![0u8; CHUNK_BYTES];
             let mut received = 0u64;
             let mut last_report = 0u64;
+            let report_step = (hdr.size / 200).max(128 * 1024);
             loop {
                 if cancel.load(Ordering::Relaxed) {
                     anyhow::bail!("descarga cancelada");
@@ -550,12 +612,12 @@ pub fn spawn_recv_file(
                 match stream.read(&mut buf).await? {
                     Some(n) if n > 0 => {
                         received += n as u64;
-                        if received > hdr.size || received > max_bytes {
+                        if received > hdr.size {
                             anyhow::bail!("tamaño recibido excede el declarado");
                         }
                         hasher.update(&buf[..n]);
                         file.write_all(&buf[..n])?;
-                        if received - last_report >= 64 * 1024 || received == hdr.size {
+                        if received - last_report >= report_step || received == hdr.size {
                             last_report = received;
                             let _ = ui.send(UiEvent::Transfer {
                                 id: xid,
@@ -601,7 +663,7 @@ pub fn spawn_recv_file(
                 mine: false,
             });
             let _ = ui.send(UiEvent::Note(
-                format!("{from_name} envió {safe_name} (guardado en Descargas\\WalkieRust)."),
+                format!("Guardado {safe_name} correctamente."),
                 false,
             ));
             Ok::<(), anyhow::Error>(())
@@ -723,6 +785,188 @@ pub fn open_folder(path: &Path) {
     {
         let _ = std::process::Command::new("explorer").arg(path).spawn();
     }
+}
+
+/// Abre un archivo con la aplicación predeterminada de Windows (sin consola).
+pub fn open_file(path: &Path) {
+    #[cfg(windows)]
+    {
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: isize,
+                op: *const u16,
+                file: *const u16,
+                params: *const u16,
+                dir: *const u16,
+                show: i32,
+            ) -> isize;
+        }
+        let op: Vec<u16> = "open\0".encode_utf16().collect();
+        let file: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+        unsafe {
+            ShellExecuteW(
+                0,
+                op.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+}
+
+/// Diálogo nativo «Guardar como…» (`comdlg32.dll`, 0 dependencias extra).
+#[cfg(windows)]
+pub fn pick_save_path_dialog(default_name: &str) -> Option<PathBuf> {
+    #[repr(C)]
+    struct OpenFileNameW {
+        l_struct_size: u32,
+        hwnd_owner: isize,
+        h_instance: isize,
+        lpstr_filter: *const u16,
+        lpstr_custom_filter: *mut u16,
+        n_max_cust_filter: u32,
+        n_filter_index: u32,
+        lpstr_file: *mut u16,
+        n_max_file: u32,
+        lpstr_file_title: *mut u16,
+        n_max_file_title: u32,
+        lpstr_initial_dir: *const u16,
+        lpstr_title: *const u16,
+        flags: u32,
+        n_file_offset: u16,
+        n_file_extension: u16,
+        lpstr_def_ext: *const u16,
+        l_cust_data: isize,
+        lpfn_hook: isize,
+        lp_template_name: *const u16,
+        pv_reserved: isize,
+        dw_reserved: u32,
+        flags_ex: u32,
+    }
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    }
+    const OFN_OVERWRITEPROMPT: u32 = 0x0000_0002;
+    const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+    const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+
+    let mut file_buf = vec![0u16; 1024];
+    for (i, c) in default_name.encode_utf16().take(1020).enumerate() {
+        file_buf[i] = c;
+    }
+    let filter: Vec<u16> = "Todos los archivos\0*.*\0\0".encode_utf16().collect();
+    let title: Vec<u16> = "Guardar archivo · WalkieRust\0".encode_utf16().collect();
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: 0,
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok != 0 {
+        let len = file_buf
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(file_buf.len());
+        let s = String::from_utf16_lossy(&file_buf[..len]);
+        if !s.is_empty() {
+            return Some(PathBuf::from(s));
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+pub fn pick_save_path_dialog(_default_name: &str) -> Option<PathBuf> {
+    None
+}
+
+/// Decodifica una imagen PNG o JPEG a RGB8 (reducida a `max_dim` para no
+/// disparar la RAM al previsualizar fotos grandes). 0 dependencias extra.
+pub fn load_preview_rgb(path: &Path, max_dim: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let frame = match ext.as_str() {
+        "jpg" | "jpeg" => {
+            let bytes = std::fs::read(path).ok()?;
+            crate::video::decode_jpeg(&bytes).ok()?
+        }
+        "png" => {
+            let file = std::fs::File::open(path).ok()?;
+            let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+            dec.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = dec.read_info().ok()?;
+            let mut buf = vec![0u8; reader.output_buffer_size()?];
+            let info = reader.next_frame(&mut buf).ok()?;
+            let (w, h) = (info.width, info.height);
+            let raw = &buf[..info.buffer_size()];
+            let rgb = match info.color_type {
+                png::ColorType::Rgb => raw.to_vec(),
+                png::ColorType::Rgba => {
+                    let mut out = vec![0u8; (w * h * 3) as usize];
+                    for (px, dst) in raw.chunks_exact(4).zip(out.chunks_exact_mut(3)) {
+                        dst[0] = px[0];
+                        dst[1] = px[1];
+                        dst[2] = px[2];
+                    }
+                    out
+                }
+                png::ColorType::Grayscale => {
+                    let mut out = vec![0u8; (w * h * 3) as usize];
+                    for (&g, dst) in raw.iter().zip(out.chunks_exact_mut(3)) {
+                        dst[0] = g;
+                        dst[1] = g;
+                        dst[2] = g;
+                    }
+                    out
+                }
+                png::ColorType::GrayscaleAlpha => {
+                    let mut out = vec![0u8; (w * h * 3) as usize];
+                    for (ga, dst) in raw.chunks_exact(2).zip(out.chunks_exact_mut(3)) {
+                        dst[0] = ga[0];
+                        dst[1] = ga[0];
+                        dst[2] = ga[0];
+                    }
+                    out
+                }
+                _ => return None,
+            };
+            crate::capture::CapFrame { w, h, rgb, t_us: 0 }
+        }
+        _ => return None,
+    };
+    let scaled = crate::capture::downscale(&frame, max_dim, max_dim);
+    Some((scaled.w, scaled.h, scaled.rgb))
 }
 
 #[cfg(test)]
