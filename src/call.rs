@@ -2217,6 +2217,15 @@ fn handle_action(ctx: &Ctx, st: &mut State, a: Action) {
         Action::RestartWizard => {
             ui(ctx, UiEvent::WizardOpen);
         }
+        Action::SetLang(lang) => {
+            let norm = if lang.eq_ignore_ascii_case("es") {
+                "es"
+            } else {
+                "en"
+            };
+            ctx.store.lock().unwrap().settings.lang = norm.to_string();
+            st.dirty = true;
+        }
     }
 }
 

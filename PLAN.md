@@ -1,9 +1,16 @@
-# WalkieRust (`v0.12.6-beta1`): guía técnica para cualquier IA
+# WalkieRust (`v0.12.7`): guía técnica para cualquier IA
 
 > Este archivo es el **documento técnico para las IAs y desarrolladores**.
 > `PROGRESO.md` es un resumen **no técnico** para Alejandro — mantener ambos claros y separados (no volcar changelogs internos ni listas de archivos en `PROGRESO.md`).
 
-> **ESTADO ACTUAL (`v0.12.6-beta1`, 30/12/2026):**
+> **ESTADO ACTUAL (`v0.12.7`, 30/12/2026 — Public Repo Ready):**
+> - **Internacionalización (`EN` por defecto / `ES` seleccionable):**
+>   - `ui/theme.slint`: `export global Lang { in-out property <bool> es: false; }`.
+>   - `ui/app.slint`: `in-out property <bool> lang-es` + `callback set-lang(string)`; wizard ampliado a **4 pasos** (0 = `Keep English` / `Cambiar a español`, 1 = nombre, 2 = micro, 3 = código); selector `English / Español` en **Ajustes → Perfil y dispositivos**.
+>   - `ui/debug.slint` y `ui/app.slint`: todas las cadenas visibles usan `Lang.es ? "Español" : "English"`.
+>   - `src/friends.rs`: `Stored.lang` (`"en"` por defecto, `"es"` español) persistido en `amigos.json`; `SETTINGS_SECTIONS` actualizado con palabras clave bilingües (ES/EN).
+>   - `src/msg.rs` / `src/call.rs` / `src/ui.rs`: `Action::SetLang(String)` sincroniza `Lang.es`, `lang-es` y `settings.lang`.
+> - **Documentación pública de GitHub en inglés:** `README.md`, `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, `LICENSE` (mismos términos Dragon56YT en inglés), `.gitignore` ampliado (`dist/`, `*.exe`, `*.exe.sig`, `*.log`, `*.bak`, `*.corrupto-*`), `.github/ISSUE_TEMPLATE/{bug_report,feature_request}.md` y `.github/pull_request_template.md`.
 > - **Base multimedia y QoL completa** (voz Opus 48 kHz + AEC3/NS/Leveler + salas `walkie://` + overlay Win32 + bandeja + auto-actualización firmada + captura pantalla/ventana/región + cámara MF + H.264 MF con fallback JPEG + WASAPI process loopback + Modo Debug + transferencia P2P hasta 1 GB con oferta aceptar/guardar/rechazar + visor de imagen).
 > - **Fixes QA `0.12.5` + 2ª pasada de bugs confirmados (`0.12.6-beta1`):**
 >   - `capture.rs`: fix `t_us = 0` en GDI, downscale entero rápido.

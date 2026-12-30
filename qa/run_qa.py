@@ -526,7 +526,7 @@ def run_gui_checks(exe: Path, out_dir: Path) -> tuple[dict[str, tuple[str, str]]
         ok_aj1 = capture_window_png(hwnd, shot_aj1)
         shots.append(f"{shot_aj1.name} ({'ok' if ok_aj1 else 'en blanco'})")
 
-        # Seg "Avanzado" (mitad derecha de la columna central en Ajustes)
+        # Seg "Advanced" (mitad derecha de la columna central en Ajustes)
         _sx, _sy, cw, _ch, scale = get_client_info(hwnd)
         lw = cw / max(scale, 0.5)
         stage_cx = 244 + (lw - 244) / 2

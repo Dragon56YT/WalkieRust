@@ -214,6 +214,13 @@ pub struct Stored {
     pub desk_muted: bool, // silenciar solo el escritorio (no la voz)
     #[serde(default)]
     pub last_cam: String, // última cámara usada (cuando aterrice MF)
+    // 0.12.7: UI language ("en" default, "es" Spanish)
+    #[serde(default = "def_lang")]
+    pub lang: String,
+}
+
+fn def_lang() -> String {
+    "en".into()
 }
 
 fn def_chat_width() -> f32 {
@@ -326,6 +333,7 @@ impl Default for Stored {
             desk_vol: 1.0,
             desk_muted: false,
             last_cam: String::new(),
+            lang: def_lang(),
         }
     }
 }
@@ -524,13 +532,13 @@ impl Store {
 /// Secciones de Ajustes con sus palabras clave para el buscador (Beta 6 QoL).
 /// El índice es el orden de la pantalla de Ajustes.
 pub const SETTINGS_SECTIONS: [&str; 7] = [
-    "perfil dispositivos nombre visible micro salida tono actualizar",
-    "microfono filtros voz umbral ptt cola ruido aec eco ganancia volumen igualar prueba satura",
-    "atajos tecla pulsar hablar silenciar ensordecer alternativo",
-    "presets juego charla noche guardar borrar",
-    "overlay juego esquina opacidad tamano monitor auto-ocultar nombres ping",
-    "comportamiento bandeja suspender confirmar sonidos avisos ayuda archivo molestar",
-    "diagnostico copia informe exportar importar restablecer",
+    "perfil dispositivos nombre visible micro salida tono actualizar idioma espanol ingles profile devices name mic output tone refresh language english spanish",
+    "microfono filtros voz umbral ptt cola ruido aec eco ganancia volumen igualar prueba satura microphone filters voice threshold tail noise suppression echo gain volume leveler test sidetone",
+    "atajos tecla pulsar hablar silenciar ensordecer alternativo hotkeys key push talk mute deafen toggle",
+    "presets juego charla noche guardar borrar game chat night save delete",
+    "overlay juego esquina opacidad tamano monitor auto-ocultar nombres ping corner opacity size autohide names gaming",
+    "comportamiento bandeja suspender confirmar sonidos avisos ayuda archivo molestar behavior tray sleep confirm sounds notifications tooltips file limit dnd",
+    "diagnostico copia informe exportar importar restablecer debug diagnostics backup report export import reset wizard",
 ];
 
 fn normalize_search(s: &str) -> String {

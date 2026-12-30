@@ -11,7 +11,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import {
-    Theme, FriendRow, GroupRow, MemRow, RecentRow, PartRow, ShareRow, CamRow,
+    Theme, Lang, FriendRow, GroupRow, MemRow, RecentRow, PartRow, ShareRow, CamRow,
     VideoTile, ChatRow, OfferRow, NoteRow, ReqRow, XferRow, DiagPeerRow, DiagEventRow
 } from "theme.slint";
 import {
@@ -22,7 +22,7 @@ import { DebugWin } from "debug.slint";
 
 // Re-exportaciones para src/ui.rs (contrato intacto).
 export {
-    Theme, FriendRow, GroupRow, MemRow, RecentRow, PartRow, ShareRow, CamRow,
+    Theme, Lang, FriendRow, GroupRow, MemRow, RecentRow, PartRow, ShareRow, CamRow,
     VideoTile, ChatRow, OfferRow, NoteRow, ReqRow, XferRow, DiagPeerRow, DiagEventRow,
     DebugWin
 }
@@ -98,11 +98,11 @@ component PartCard inherits Rectangle {
                     overflow: TextOverflow.elide;
                 }
                 if root.p.solo: VC { Chip { text: "SOLO"; } }
-                if !root.p.is-friend: VC { Chip { text: "INV"; tint: Theme.dim; back: Theme.panel-2; edge: Theme.line-2; } }
+                if !root.p.is-friend: VC { Chip { text: Lang.es ? "INV" : "GUEST"; tint: Theme.dim; back: Theme.panel-2; edge: Theme.line-2; } }
                 if root.p.cam && !root.p.cam-hidden: VC { Chip { text: "CAM"; tint: Theme.live; back: Theme.live-soft; edge: Theme.live-edge; } }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
-                    text: root.p.reconnecting ? "reconectando…" : root.p.info;
+                    text: root.p.reconnecting ? (Lang.es ? "reconectando…" : "reconnecting…") : root.p.info;
                     color: root.p.reconnecting ? Theme.warn : Theme.muted;
                     font-size: 10px;
                     vertical-alignment: center;
@@ -222,7 +222,7 @@ component PartCard inherits Rectangle {
                                     HorizontalLayout {
                                         padding-left: 10px; padding-right: 10px; spacing: 8px;
                                         VC { width: 14px; SvgIcon { width: 14px; height: 14px; d: "M12 5V19 M5 12H19"; tint: Theme.accent; } }
-                                        Text { text: "Añadir amigo"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: Lang.es ? "Añadir amigo" : "Add friend"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                                     }
                                 }
                                 if root.room-is-host: Rectangle {
@@ -235,7 +235,7 @@ component PartCard inherits Rectangle {
                                     HorizontalLayout {
                                         padding-left: 10px; padding-right: 10px; spacing: 8px;
                                         VC { width: 14px; SvgIcon { width: 14px; height: 14px; d: "M12 2L15.09 8.26L22 9.27L17 14.14L18.18 21.02L12 17.77L5.82 21.02L7 14.14L2 9.27L8.91 8.26Z"; tint: Theme.dim; } }
-                                        Text { text: "Pasar anfitrión"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: Lang.es ? "Pasar anfitrión" : "Transfer host"; color: Theme.text; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                                     }
                                 }
                                 if root.room-is-host: Rectangle {
@@ -248,7 +248,7 @@ component PartCard inherits Rectangle {
                                     HorizontalLayout {
                                         padding-left: 10px; padding-right: 10px; spacing: 8px;
                                         VC { width: 14px; SvgIcon { width: 14px; height: 14px; d: "M18 6L6 18 M6 6L18 18"; tint: Theme.bad; } }
-                                        Text { text: "Expulsar de sala"; color: Theme.bad; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                        Text { text: Lang.es ? "Expulsar de sala" : "Kick from room"; color: Theme.bad; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                                     }
                                 }
                             }
@@ -264,13 +264,17 @@ component PartCard inherits Rectangle {
 // ---------- ventana principal ----------
 
 export component MainWindow inherits Window {
-    title: root.in-call ? "WalkieRust — EN LLAMADA" : "WalkieRust";
+    title: root.in-call ? (Lang.es ? "WalkieRust — EN LLAMADA" : "WalkieRust — IN CALL") : "WalkieRust";
     always-on-top: root.win-topmost;
     preferred-width: 1120px;
     preferred-height: 720px;
     min-width: 980px;
     min-height: 580px;
     background: Theme.bg;
+
+    // language (false = English [default], true = Spanish)
+    in-out property <bool> lang-es: false;
+    callback set-lang(string);
 
     // datos
     in property <string> my-code: "…";
@@ -647,7 +651,7 @@ export component MainWindow inherits Window {
                 if root.in-call: VC {
                     Chip {
                         dot: true;
-                        text: root.hold-on ? "EN ESPERA" : ("EN AIRE" + (root.duration != "" ? (" · " + root.duration) : ""));
+                        text: root.hold-on ? (Lang.es ? "EN ESPERA" : "ON HOLD") : ((Lang.es ? "EN AIRE" : "LIVE") + (root.duration != "" ? (" · " + root.duration) : ""));
                         tint: root.hold-on ? Theme.warn : Theme.live;
                         back: root.hold-on ? Theme.warn-soft : Theme.live-soft;
                         edge: root.hold-on ? Theme.warn-edge : Theme.live-edge;
@@ -658,7 +662,7 @@ export component MainWindow inherits Window {
                     Btn {
                         small: true;
                         icon: "M9 9H20V20H9Z M5 15H4V4H15V5";
-                        text: "Copiar mi código";
+                        text: Lang.es ? "Copiar mi código" : "Copy my code";
                         clicked => { root.copy-text(root.my-code); }
                     }
                 }
@@ -676,13 +680,13 @@ export component MainWindow inherits Window {
                     spacing: 5px;
 
                     NavBtn {
-                        label: "Amigos";
+                        label: Lang.es ? "Amigos" : "Friends";
                         icon: "M9 11A3.5 3.5 0 1 0 9 4A3.5 3.5 0 1 0 9 11 M3 20C3 16 6 14 9 14S15 16 15 20 M16 4.5A3.5 3.5 0 0 1 16 11 M18 14.5C20 15.5 21 17.5 21 20";
                         selected: root.screen == 0 && !root.compact-mode;
                         clicked => { root.compact-mode = false; root.screen = 0; }
                     }
                     if root.in-call: NavBtn {
-                        label: "En llamada";
+                        label: Lang.es ? "En llamada" : "In call";
                         icon: "M5 10V14 M9 6V18 M13 9V15 M17 4V20 M21 10V14";
                         live: true;
                         badge: root.unread-chat > 0 ? ("" + root.unread-chat) : (root.n-parts > 0 ? "" + root.n-parts : "");
@@ -690,7 +694,7 @@ export component MainWindow inherits Window {
                         clicked => { root.compact-mode = false; root.open-call-screen(); }
                     }
                     NavBtn {
-                        label: "Ajustes";
+                        label: Lang.es ? "Ajustes" : "Settings";
                         icon: "M4 7H14 M18 7H20 M4 17H8 M12 17H20 M14 4V10 M8 14V20";
                         selected: root.screen == 2 && !root.compact-mode;
                         clicked => { root.compact-mode = false; root.screen = 2; }
@@ -699,7 +703,7 @@ export component MainWindow inherits Window {
                     // separador sección sala
                     Rectangle { height: 10px; }
                     Text {
-                        text: "SALAS RÁPIDAS";
+                        text: Lang.es ? "SALAS RÁPIDAS" : "QUICK ROOMS";
                         color: Theme.muted;
                         font-size: 9.5px;
                         font-weight: 800;
@@ -709,14 +713,14 @@ export component MainWindow inherits Window {
                     Btn {
                         small: true;
                         icon: "M12 5V19 M5 12H19";
-                        text: "Crear sala";
+                        text: Lang.es ? "Crear sala" : "Create room";
                         primary: !root.in-call;
                         clicked => { root.create-room(); }
                     }
                     Btn {
                         small: true;
                         icon: "M10 13A5 5 0 0 0 17.07 13L19.9 10.17A5 5 0 0 0 12.83 3.1L11.4 4.5 M14 11A5 5 0 0 0 6.93 11L4.1 13.83A5 5 0 0 0 11.17 20.9L12.6 19.5";
-                        text: "Unirme con enlace";
+                        text: Lang.es ? "Unirme con enlace" : "Join with link";
                         ghost: true;
                         clicked => { root.paste-and-join(); }
                     }
@@ -730,13 +734,13 @@ export component MainWindow inherits Window {
                             padding: 9px;
                             spacing: 6px;
                             Text {
-                                text: root.room-awaiting-text != "" ? root.room-awaiting-text : "Esperando entrada…";
+                                text: root.room-awaiting-text != "" ? root.room-awaiting-text : (Lang.es ? "Esperando entrada…" : "Waiting to join…");
                                 color: Theme.warn;
                                 font-size: 11px;
                                 font-weight: 700;
                                 wrap: word-wrap;
                             }
-                            Btn { small: true; text: "Cancelar"; ghost: true; clicked => { root.hangup(); } }
+                            Btn { small: true; text: Lang.es ? "Cancelar" : "Cancel"; ghost: true; clicked => { root.hangup(); } }
                         }
                     }
 
@@ -752,7 +756,7 @@ export component MainWindow inherits Window {
                             VC {
                                 width: 36px;
                                 Avatar {
-                                    letter: root.my-name != "" ? "TÚ" : "?";
+                                    letter: root.my-name != "" ? (Lang.es ? "TÚ" : "ME") : "?";
                                     sz: 36px;
                                     text-scale: 0.72;
                                     speaking: root.in-call && !root.mic-muted && !root.hold-on && root.mic-level > 0.02;
@@ -764,14 +768,16 @@ export component MainWindow inherits Window {
                                 alignment: center;
                                 spacing: 1px;
                                 Text {
-                                    text: root.my-name != "" ? root.my-name : "Sin nombre";
+                                    text: root.my-name != "" ? root.my-name : (Lang.es ? "Sin nombre" : "No name");
                                     color: Theme.text;
                                     font-size: 12px;
                                     font-weight: 700;
                                     overflow: TextOverflow.elide;
                                 }
                                 Text {
-                                    text: root.dnd ? "No molestar" : (root.mic-muted ? "Silenciado" : (root.in-call ? "En sala" : "Disponible"));
+                                    text: root.dnd ? (Lang.es ? "No molestar" : "Do not disturb")
+                                        : (root.mic-muted ? (Lang.es ? "Silenciado" : "Muted")
+                                        : (root.in-call ? (Lang.es ? "En sala" : "In room") : (Lang.es ? "Disponible" : "Available")));
                                     color: root.dnd ? Theme.warn : (root.mic-muted ? Theme.bad : (root.in-call ? Theme.live : Theme.muted));
                                     font-size: 10px;
                                     overflow: TextOverflow.elide;
@@ -837,8 +843,8 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 spacing: 2px;
-                                Text { text: root.room-active ? "Sala activa" : "Llamada activa"; color: Theme.text; font-size: 14px; font-weight: 800; }
-                                Text { text: root.n-parts + " personas · " + root.duration; color: Theme.muted; font-size: 10.5px; }
+                                Text { text: root.room-active ? (Lang.es ? "Sala activa" : "Active room") : (Lang.es ? "Llamada activa" : "Active call"); color: Theme.text; font-size: 14px; font-weight: 800; }
+                                Text { text: root.n-parts + (Lang.es ? " personas · " : " peers · ") + root.duration; color: Theme.muted; font-size: 10.5px; }
                             }
                             Rectangle { horizontal-stretch: 1; }
                             VC { IconBtn {
@@ -857,8 +863,8 @@ export component MainWindow inherits Window {
                                 danger: root.deafened; tint: Theme.text;
                                 clicked => { root.toggle-deafen(); }
                             } }
-                            VC { Btn { small: true; text: "Expandir"; ghost: true; clicked => { root.compact-mode = false; } } }
-                            VC { Btn { small: true; text: "Colgar"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } } }
+                            VC { Btn { small: true; text: Lang.es ? "Expandir" : "Expand"; ghost: true; clicked => { root.compact-mode = false; } } }
+                            VC { Btn { small: true; text: Lang.es ? "Colgar" : "Hang up"; danger: true; clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } } } }
                         }
                     }
                 }
@@ -879,10 +885,10 @@ export component MainWindow inherits Window {
                             spacing: 2px;
                             HorizontalLayout {
                                 spacing: 10px;
-                                Text { text: "Amigos"; color: Theme.text; font-size: 24px; font-weight: 800; }
+                                Text { text: Lang.es ? "Amigos" : "Friends"; color: Theme.text; font-size: 24px; font-weight: 800; }
                                 if root.friends.length > 0: VC {
                                     Chip {
-                                        text: root.friends.length + (root.friends.length == 1 ? " contacto" : " contactos");
+                                        text: root.friends.length + (root.friends.length == 1 ? (Lang.es ? " contacto" : " contact") : (Lang.es ? " contactos" : " contacts"));
                                         tint: Theme.muted; back: Theme.panel; edge: Theme.line-2;
                                     }
                                 }
@@ -893,7 +899,7 @@ export component MainWindow inherits Window {
                             Btn {
                                 small: true;
                                 icon: "M23 4V10H17 M1 20V14H7 M3.51 9A9 9 0 0 1 18.36 5.64L23 10 M1 14L5.64 18.36A9 9 0 0 0 20.49 15";
-                                text: root.probing ? "Buscando…" : "¿Quién está?";
+                                text: root.probing ? (Lang.es ? "Buscando…" : "Checking…") : (Lang.es ? "¿Quién está?" : "Who's online?");
                                 active: root.probing;
                                 enabled: !root.probing;
                                 ghost: !root.probing;
@@ -904,14 +910,14 @@ export component MainWindow inherits Window {
                             Btn {
                                 small: true;
                                 icon: root.add-panel-open ? "M18 6L6 18 M6 6L18 18" : "M12 5V19 M5 12H19";
-                                text: root.add-panel-open ? "Cerrar" : "Añadir amigo";
+                                text: root.add-panel-open ? (Lang.es ? "Cerrar" : "Close") : (Lang.es ? "Añadir amigo" : "Add friend");
                                 active: root.add-panel-open;
                                 primary: !root.add-panel-open && !root.any-selected;
                                 clicked => { root.add-panel-open = !root.add-panel-open; }
                             }
                         }
                         if root.any-selected: VC {
-                            Btn { small: true; text: "Llamar selección"; primary: true; clicked => { root.call-selection(); } }
+                            Btn { small: true; text: Lang.es ? "Llamar selección" : "Call selected"; primary: true; clicked => { root.call-selection(); } }
                         }
                     }
 
@@ -926,20 +932,20 @@ export component MainWindow inherits Window {
                             spacing: 10px;
                             HorizontalLayout {
                                 spacing: 8px;
-                                Field { horizontal-stretch: 2; placeholder: "Código de amigo (EndpointId)"; text <=> root.add-code-text; }
-                                Field { horizontal-stretch: 1; placeholder: "Nombre"; text <=> root.add-name-text; }
-                                VC { Btn { small: true; height: 36px; text: "Añadir"; primary: true; clicked => { root.add-friend(root.add-code-text, root.add-name-text); } } }
+                                Field { horizontal-stretch: 2; placeholder: Lang.es ? "Código de amigo (EndpointId)" : "Friend code (EndpointId)"; text <=> root.add-code-text; }
+                                Field { horizontal-stretch: 1; placeholder: Lang.es ? "Nombre" : "Name"; text <=> root.add-name-text; }
+                                VC { Btn { small: true; height: 36px; text: Lang.es ? "Añadir" : "Add"; primary: true; clicked => { root.add-friend(root.add-code-text, root.add-name-text); } } }
                             }
                             HorizontalLayout {
                                 spacing: 8px;
                                 Field {
                                     horizontal-stretch: 1;
                                     icon: "M10 13A5 5 0 0 0 17.07 13L19.9 10.17A5 5 0 0 0 12.83 3.1L11.4 4.5 M14 11A5 5 0 0 0 6.93 11L4.1 13.83A5 5 0 0 0 11.17 20.9L12.6 19.5";
-                                    placeholder: "O pega un enlace walkie:// para entrar a una sala…";
+                                    placeholder: Lang.es ? "O pega un enlace walkie:// para entrar a una sala…" : "Or paste a walkie:// link to join a room…";
                                     text <=> root.join-room-text;
                                     accepted(t) => { root.join-room(t); root.join-room-text = ""; }
                                 }
-                                VC { Btn { small: true; height: 36px; text: "Entrar"; clicked => { root.join-room(root.join-room-text); root.join-room-text = ""; } } }
+                                VC { Btn { small: true; height: 36px; text: Lang.es ? "Entrar" : "Join"; clicked => { root.join-room(root.join-room-text); root.join-room-text = ""; } } }
                             }
                         }
                     }
@@ -1004,10 +1010,10 @@ export component MainWindow inherits Window {
                         }
                         Rectangle { horizontal-stretch: 1; }
                         if root.any-selected: VC {
-                            Field { width: 168px; height: 32px; placeholder: "Nombre del grupo…"; text <=> root.group-name; accepted(n) => { root.create-group(n); root.group-name = ""; } }
+                            Field { width: 168px; height: 32px; placeholder: Lang.es ? "Nombre del grupo…" : "Group name…"; text <=> root.group-name; accepted(n) => { root.create-group(n); root.group-name = ""; } }
                         }
                         if root.any-selected: VC {
-                            Btn { small: true; height: 32px; text: "Guardar grupo"; ghost: true; enabled: root.group-name != ""; clicked => { root.create-group(root.group-name); root.group-name = ""; } }
+                            Btn { small: true; height: 32px; text: Lang.es ? "Guardar grupo" : "Save group"; ghost: true; enabled: root.group-name != ""; clicked => { root.create-group(root.group-name); root.group-name = ""; } }
                         }
                     }
 
@@ -1064,12 +1070,12 @@ export component MainWindow inherits Window {
                                                 HorizontalLayout {
                                                     spacing: 8px;
                                                     Text { text: f.name; color: Theme.text; font-size: 14px; font-weight: 700; overflow: TextOverflow.elide; }
-                                                    if f.online: VC { Chip { dot: true; text: "EN LÍNEA"; tint: Theme.live; back: Theme.live-soft; edge: Theme.live-edge; } }
-                                                    if f.in-call: VC { Chip { dot: true; text: "EN LLAMADA"; } }
+                                                    if f.online: VC { Chip { dot: true; text: Lang.es ? "EN LÍNEA" : "ONLINE"; tint: Theme.live; back: Theme.live-soft; edge: Theme.live-edge; } }
+                                                    if f.in-call: VC { Chip { dot: true; text: Lang.es ? "EN LLAMADA" : "IN CALL"; } }
                                                     Rectangle { horizontal-stretch: 1; }
                                                 }
                                                 Text {
-                                                    text: f.rtt != "" ? "En línea · " + f.rtt : (f.seen != "" ? "Última vez " + f.seen : "Sin llamadas todavía");
+                                                    text: f.rtt != "" ? ((Lang.es ? "En línea · " : "Online · ") + f.rtt) : (f.seen != "" ? ((Lang.es ? "Última vez " : "Last seen ") + f.seen) : (Lang.es ? "Sin llamadas todavía" : "No calls yet"));
                                                     color: Theme.muted;
                                                     font-size: 11px;
                                                     overflow: TextOverflow.elide;
@@ -1086,7 +1092,7 @@ export component MainWindow inherits Window {
                                             VC {
                                                 Btn {
                                                     small: true;
-                                                    text: "Llamar";
+                                                    text: Lang.es ? "Llamar" : "Call";
                                                     primary: row.has-hover;
                                                     clicked => { root.ctx-menu-open = false; root.call-friend(f.name); }
                                                 }
@@ -1114,11 +1120,11 @@ export component MainWindow inherits Window {
                                                 VerticalLayout {
                                                     padding: 6px; spacing: 2px;
                                                     for entry[k] in [
-                                                        { label: "Llamar a " + f.name },
-                                                        { label: "Copiar código completo" },
-                                                        { label: "Renombrar" },
-                                                        { label: f.fav ? "Quitar favorito" : "Marcar favorito" },
-                                                        { label: "Eliminar de amigos" },
+                                                        { label: (Lang.es ? "Llamar a " : "Call ") + f.name },
+                                                        { label: Lang.es ? "Copiar código completo" : "Copy full code" },
+                                                        { label: Lang.es ? "Renombrar" : "Rename" },
+                                                        { label: f.fav ? (Lang.es ? "Quitar favorito" : "Remove favorite") : (Lang.es ? "Marcar favorito" : "Mark favorite") },
+                                                        { label: Lang.es ? "Eliminar de amigos" : "Remove friend" },
                                                     ]: Rectangle {
                                                         height: 30px; border-radius: 8px;
                                                         background: eta.has-hover ? Theme.raised : #00000000;
@@ -1166,14 +1172,14 @@ export component MainWindow inherits Window {
                                             image-fit: ImageFit.contain;
                                         }
                                     }
-                                    Text { text: "Todo listo para hablar"; color: Theme.text; font-size: 20px; font-weight: 800; horizontal-alignment: center; }
-                                    Text { text: "Crea una sala instantánea o añade a un amigo con su código.\nConexión directa y cifrada entre PCs."; color: Theme.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap; }
+                                    Text { text: Lang.es ? "Todo listo para hablar" : "Ready to talk"; color: Theme.text; font-size: 20px; font-weight: 800; horizontal-alignment: center; }
+                                    Text { text: Lang.es ? "Crea una sala instantánea o añade a un amigo con su código.\nConexión directa y cifrada entre PCs." : "Create an instant room or add a friend with their code.\nDirect, end-to-end encrypted P2P."; color: Theme.muted; font-size: 12.5px; horizontal-alignment: center; wrap: word-wrap; }
                                     HorizontalLayout {
                                         alignment: center;
                                         spacing: 10px;
                                         padding-top: 8px;
-                                        Btn { icon: "M12 5V19 M5 12H19"; text: "Añadir amigo"; clicked => { root.add-panel-open = true; } }
-                                        Btn { icon: "M10 13A5 5 0 0 0 17.07 13L19.9 10.17A5 5 0 0 0 12.83 3.1L11.4 4.5 M14 11A5 5 0 0 0 6.93 11L4.1 13.83A5 5 0 0 0 11.17 20.9L12.6 19.5"; text: "Crear sala"; primary: true; clicked => { root.create-room(); } }
+                                        Btn { icon: "M12 5V19 M5 12H19"; text: Lang.es ? "Añadir amigo" : "Add friend"; clicked => { root.add-panel-open = true; } }
+                                        Btn { icon: "M10 13A5 5 0 0 0 17.07 13L19.9 10.17A5 5 0 0 0 12.83 3.1L11.4 4.5 M14 11A5 5 0 0 0 6.93 11L4.1 13.83A5 5 0 0 0 11.17 20.9L12.6 19.5"; text: Lang.es ? "Crear sala" : "Create room"; primary: true; clicked => { root.create-room(); } }
                                     }
                                 }
                             }
@@ -1198,7 +1204,7 @@ export component MainWindow inherits Window {
                             spacing: 10px;
                             VC {
                                 Text {
-                                    text: root.room-active ? "Sala de voz" : "Llamada";
+                                    text: root.room-active ? (Lang.es ? "Sala de voz" : "Voice room") : (Lang.es ? "Llamada" : "Call");
                                     color: Theme.text;
                                     font-size: 20px;
                                     font-weight: 800;
@@ -1207,14 +1213,14 @@ export component MainWindow inherits Window {
                             VC {
                                 Chip {
                                     dot: true;
-                                    text: (root.duration != "" ? (root.duration + " · ") : "") + (root.n-parts > 0 ? root.n-parts + (root.n-parts == 1 ? " persona" : " personas") : "solo tú");
+                                    text: (root.duration != "" ? (root.duration + " · ") : "") + (root.n-parts > 0 ? root.n-parts + (root.n-parts == 1 ? (Lang.es ? " persona" : " peer") : (Lang.es ? " personas" : " peers")) : (Lang.es ? "solo tú" : "just you"));
                                     tint: root.hold-on ? Theme.warn : Theme.dim;
                                     back: Theme.panel;
                                     edge: Theme.line-2;
                                 }
                             }
                             if root.room-locked: VC {
-                                Chip { text: "BLOQUEADA"; tint: Theme.warn; back: Theme.warn-soft; edge: Theme.warn-edge; }
+                                Chip { text: Lang.es ? "BLOQUEADA" : "LOCKED"; tint: Theme.warn; back: Theme.warn-soft; edge: Theme.warn-edge; }
                             }
                             Rectangle { horizontal-stretch: 1; }
                             if root.room-active: VC {
@@ -1246,13 +1252,13 @@ export component MainWindow inherits Window {
                         if root.hold-on: Rectangle {
                             height: 36px; border-radius: 10px;
                             background: Theme.warn-soft; border-width: 1px; border-color: Theme.warn-edge;
-                            Text { width: 100%; height: 100%; text: "En espera — no oyes ni transmites. Pulsa Retomar en «Más»."; color: Theme.warn; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: TextOverflow.elide; }
+                            Text { width: 100%; height: 100%; text: Lang.es ? "En espera — no oyes ni transmites. Pulsa Retomar en «Más»." : "On hold — mic and audio paused. Click Resume in “More”."; color: Theme.warn; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; overflow: TextOverflow.elide; }
                         }
 
                         if root.deafened: Rectangle {
                             height: 36px; border-radius: 10px;
                             background: Theme.bad-soft; border-width: 1px; border-color: Theme.bad-edge;
-                            Text { width: 100%; height: 100%; text: "Ensordecido — pulsa Sonido abajo para volver a escuchar."; color: Theme.bad; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { width: 100%; height: 100%; text: Lang.es ? "Ensordecido — pulsa Sonido abajo para volver a escuchar." : "Deafened — click Audio below to hear again."; color: Theme.bad; font-size: 11.5px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                         }
 
                         if root.waiting-in: Rectangle {
@@ -1261,9 +1267,9 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 14px; padding-right: 10px; spacing: 8px;
                                 VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.bad; lit: true; } }
-                                Text { text: root.waiting-name + " te está llamando"; color: Theme.bad; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-                                VC { Btn { small: true; text: "Colgar y contestar"; primary: true; clicked => { root.answer-waiting(); } } }
-                                VC { Btn { small: true; text: "Rechazar"; ghost: true; clicked => { root.reject-waiting(); } } }
+                                Text { text: root.waiting-name + (Lang.es ? " te está llamando" : " is calling you"); color: Theme.bad; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+                                VC { Btn { small: true; text: Lang.es ? "Colgar y contestar" : "Switch call"; primary: true; clicked => { root.answer-waiting(); } } }
+                                VC { Btn { small: true; text: Lang.es ? "Rechazar" : "Decline"; ghost: true; clicked => { root.reject-waiting(); } } }
                             }
                         }
 
@@ -1276,11 +1282,11 @@ export component MainWindow inherits Window {
                                 padding: 12px; spacing: 8px;
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    VC { Chip { dot: true; text: root.room-locked ? "BLOQUEADA" : "ABIERTA"; tint: root.room-locked ? Theme.warn : Theme.live; back: root.room-locked ? Theme.warn-soft : Theme.live-soft; edge: root.room-locked ? Theme.warn-edge : Theme.live-edge; } }
-                                    Text { text: "Cifrado extremo a extremo"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                    VC { Chip { dot: true; text: root.room-locked ? (Lang.es ? "BLOQUEADA" : "LOCKED") : (Lang.es ? "ABIERTA" : "OPEN"); tint: root.room-locked ? Theme.warn : Theme.live; back: root.room-locked ? Theme.warn-soft : Theme.live-soft; edge: root.room-locked ? Theme.warn-edge : Theme.live-edge; } }
+                                    Text { text: Lang.es ? "Cifrado extremo a extremo" : "End-to-end encrypted"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                                     Rectangle { horizontal-stretch: 1; }
-                                    if root.room-is-host: VC { Btn { small: true; text: "Regenerar"; ghost: true; clicked => { root.regen-room-code(); } } }
-                                    if root.room-is-host: VC { Btn { small: true; text: root.room-locked ? "Abrir" : "Bloquear"; active: root.room-locked; ghost: !root.room-locked; clicked => { root.toggle-room-lock(); } } }
+                                    if root.room-is-host: VC { Btn { small: true; text: Lang.es ? "Regenerar" : "Regenerate"; ghost: true; clicked => { root.regen-room-code(); } } }
+                                    if root.room-is-host: VC { Btn { small: true; text: root.room-locked ? (Lang.es ? "Abrir" : "Unlock") : (Lang.es ? "Bloquear" : "Lock"); active: root.room-locked; ghost: !root.room-locked; clicked => { root.toggle-room-lock(); } } }
                                 }
                                 Disp { text: root.room-code; clicked => { root.copy-text(root.room-code); } }
                             }
@@ -1292,9 +1298,9 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 14px; padding-right: 10px; spacing: 8px;
                                 VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.warn; lit: true; } }
-                                Text { text: req.name + " pide entrar a la sala"; color: Theme.warn; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-                                VC { Btn { small: true; text: "Aceptar"; primary: true; clicked => { root.approve-room-req(req.id); } } }
-                                VC { Btn { small: true; text: "Rechazar"; ghost: true; clicked => { root.reject-room-req(req.id); } } }
+                                Text { text: req.name + (Lang.es ? " pide entrar a la sala" : " wants to join the room"); color: Theme.warn; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+                                VC { Btn { small: true; text: Lang.es ? "Aceptar" : "Approve"; primary: true; clicked => { root.approve-room-req(req.id); } } }
+                                VC { Btn { small: true; text: Lang.es ? "Rechazar" : "Decline"; ghost: true; clicked => { root.reject-room-req(req.id); } } }
                             }
                         }
 
@@ -1304,9 +1310,9 @@ export component MainWindow inherits Window {
                             HorizontalLayout {
                                 padding-left: 14px; padding-right: 10px; spacing: 8px;
                                 VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.live; lit: true; } }
-                                Text { text: freq.name + " quiere añadirte como amigo"; color: Theme.live; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-                                VC { Btn { small: true; text: "Añadir"; primary: true; clicked => { root.accept-friend-req(freq.id); } } }
-                                VC { Btn { small: true; text: "Ignorar"; ghost: true; clicked => { root.decline-friend-req(freq.id); } } }
+                                Text { text: freq.name + (Lang.es ? " quiere añadirte como amigo" : " wants to add you as a friend"); color: Theme.live; font-size: 12px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+                                VC { Btn { small: true; text: Lang.es ? "Añadir" : "Add"; primary: true; clicked => { root.accept-friend-req(freq.id); } } }
+                                VC { Btn { small: true; text: Lang.es ? "Ignorar" : "Ignore"; ghost: true; clicked => { root.decline-friend-req(freq.id); } } }
                             }
                         }
 
@@ -1346,8 +1352,8 @@ export component MainWindow inherits Window {
                                             color: Theme.text; font-size: 11.5px; font-weight: 700;
                                             vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide;
                                         }
-                                        VC { Btn { small: true; height: 26px; icon: "M4 14H10V20 M20 10H14V4 M14 10L21 3 M3 21L10 14"; text: "Reducir"; ghost: true; clicked => { root.video-expanded = false; } } }
-                                        VC { Btn { small: true; height: 26px; icon: "M8 3H5A2 2 0 0 0 3 5V8 M21 8V5A2 2 0 0 0 19 3H16 M3 16V19A2 2 0 0 0 5 21H8 M16 21H19A2 2 0 0 0 21 19V16"; text: "Pantalla completa"; primary: true; clicked => { root.video-fullscreen = true; root.set-fullscreen(true); } } }
+                                        VC { Btn { small: true; height: 26px; icon: "M4 14H10V20 M20 10H14V4 M14 10L21 3 M3 21L10 14"; text: Lang.es ? "Reducir" : "Minimize"; ghost: true; clicked => { root.video-expanded = false; } } }
+                                        VC { Btn { small: true; height: 26px; icon: "M8 3H5A2 2 0 0 0 3 5V8 M21 8V5A2 2 0 0 0 19 3H16 M3 16V19A2 2 0 0 0 5 21H8 M16 21H19A2 2 0 0 0 21 19V16"; text: Lang.es ? "Pantalla completa" : "Fullscreen"; primary: true; clicked => { root.video-fullscreen = true; root.set-fullscreen(true); } } }
                                         if root.video-tiles[fi].is-cam: VC { IconBtn { width: 26px; height: 26px; icon: "M18 6L6 18 M6 6L18 18"; tint: Theme.text; clicked => { root.video-expanded = false; root.toggle-peer-cam(root.video-tiles[fi].key); } } }
                                     }
                                 }
@@ -1418,7 +1424,7 @@ export component MainWindow inherits Window {
                                         VC {
                                             width: 42px;
                                             Avatar {
-                                                letter: root.my-name != "" ? "TÚ" : "?";
+                                                letter: root.my-name != "" ? (Lang.es ? "TÚ" : "ME") : "?";
                                                 sz: 40px;
                                                 text-scale: 0.72;
                                                 speaking: root.in-call && !root.mic-muted && !root.hold-on && root.mic-level > 0.02;
@@ -1432,17 +1438,17 @@ export component MainWindow inherits Window {
                                             HorizontalLayout {
                                                 spacing: 8px;
                                                 Text {
-                                                    text: root.my-name != "" ? root.my-name : "Tú";
+                                                    text: root.my-name != "" ? root.my-name : (Lang.es ? "Tú" : "You");
                                                     color: Theme.text; font-size: 13.5px; font-weight: 700;
                                                     overflow: TextOverflow.elide;
                                                 }
                                                 if !root.mic-muted && !root.hold-on: VC {
-                                                    Chip { text: root.mic-mode == 0 ? "ABIERTO" : (root.mic-mode == 1 ? "POR VOZ" : "PTT"); }
+                                                    Chip { text: root.mic-mode == 0 ? (Lang.es ? "ABIERTO" : "OPEN") : (root.mic-mode == 1 ? (Lang.es ? "POR VOZ" : "VOICE") : "PTT"); }
                                                 }
-                                                if root.hold-on: VC { Chip { text: "EN ESPERA"; tint: Theme.warn; back: Theme.warn-soft; edge: Theme.warn-edge; } }
+                                                if root.hold-on: VC { Chip { text: Lang.es ? "EN ESPERA" : "ON HOLD"; tint: Theme.warn; back: Theme.warn-soft; edge: Theme.warn-edge; } }
                                                 if root.mic-muted: VC { Chip { text: "MIC OFF"; tint: Theme.bad; back: Theme.bad-soft; edge: Theme.bad-edge; } }
                                                 Rectangle { horizontal-stretch: 1; }
-                                                Text { text: "Cifrado E2E"; color: Theme.live; font-size: 10px; font-weight: 600; vertical-alignment: center; }
+                                                Text { text: Lang.es ? "Cifrado E2E" : "E2E encrypted"; color: Theme.live; font-size: 10px; font-weight: 600; vertical-alignment: center; }
                                             }
                                             HorizontalLayout {
                                                 spacing: 10px;
@@ -1454,7 +1460,7 @@ export component MainWindow inherits Window {
                                                         notch: root.threshold;
                                                     }
                                                 }
-                                                VC { Text { text: "UMBRAL"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
+                                                VC { Text { text: Lang.es ? "UMBRAL" : "GATE"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
                                                 VC {
                                                     width: 118px;
                                                     HSlider { value <=> root.threshold; changed(v) => { root.set-threshold(v); } }
@@ -1493,11 +1499,11 @@ export component MainWindow inherits Window {
                                     VerticalLayout {
                                         alignment: center;
                                         spacing: 10px;
-                                        Text { text: root.room-active ? "Esperando invitados…" : "Conectando…"; color: Theme.text; font-size: 17px; font-weight: 800; horizontal-alignment: center; }
-                                        Text { text: root.room-active ? "Tu enlace walkie:// ya está copiado. Compártelo para empezar." : "Estableciendo canal cifrado punto a punto."; color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
+                                        Text { text: root.room-active ? (Lang.es ? "Esperando invitados…" : "Waiting for guests…") : (Lang.es ? "Conectando…" : "Connecting…"); color: Theme.text; font-size: 17px; font-weight: 800; horizontal-alignment: center; }
+                                        Text { text: root.room-active ? (Lang.es ? "Tu enlace walkie:// ya está copiado. Compártelo para empezar." : "Your walkie:// link is already copied. Share it to start.") : (Lang.es ? "Estableciendo canal cifrado punto a punto." : "Establishing an encrypted peer-to-peer link."); color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap; }
                                         if root.room-active && root.room-code != "": HorizontalLayout {
                                             alignment: center;
-                                            Btn { small: true; icon: "M9 9H20V20H9Z M5 15H4V4H15V5"; text: "Copiar enlace"; primary: true; clicked => { root.copy-text(root.room-code); } }
+                                            Btn { small: true; icon: "M9 9H20V20H9Z M5 15H4V4H15V5"; text: Lang.es ? "Copiar enlace" : "Copy link"; primary: true; clicked => { root.copy-text(root.room-code); } }
                                         }
                                     }
                                 }
@@ -1520,7 +1526,7 @@ export component MainWindow inherits Window {
                                         Btn {
                                             small: true;
                                             icon: root.share-desk-on ? "M11 5L6 9H2V15H6L11 19Z" : "M11 5L6 9H2V15H6L11 19Z M15.54 8.46A5 5 0 0 1 15.54 15.54";
-                                            text: root.share-desk-on ? "Audio PC: ON" : "Audio del PC";
+                                            text: root.share-desk-on ? (Lang.es ? "Audio PC: ON" : "PC Audio: ON") : (Lang.es ? "Audio del PC" : "PC Audio");
                                             active: root.share-desk-on;
                                             ghost: !root.share-desk-on;
                                             clicked => { root.toggle-desk(); }
@@ -1530,7 +1536,7 @@ export component MainWindow inherits Window {
                                         Btn {
                                             small: true;
                                             icon: root.hold-on ? "M5 3L19 12L5 21Z" : "M6 4H10V20H6Z M14 4H18V20H14Z";
-                                            text: root.hold-on ? "Retomar" : "En espera";
+                                            text: root.hold-on ? (Lang.es ? "Retomar" : "Resume") : (Lang.es ? "En espera" : "Hold");
                                             active: root.hold-on;
                                             ghost: !root.hold-on;
                                             clicked => { root.toggle-hold(); }
@@ -1539,7 +1545,7 @@ export component MainWindow inherits Window {
                                     VC {
                                         Btn {
                                             small: true;
-                                            text: root.all-muted ? "Oír sala" : "Silenciar sala";
+                                            text: root.all-muted ? (Lang.es ? "Oír sala" : "Unmute all") : (Lang.es ? "Silenciar sala" : "Mute all");
                                             active: root.all-muted;
                                             ghost: !root.all-muted;
                                             clicked => { root.toggle-mute-all(); }
@@ -1548,7 +1554,7 @@ export component MainWindow inherits Window {
                                     VC {
                                         Btn {
                                             small: true;
-                                            text: "Dispositivos";
+                                            text: Lang.es ? "Dispositivos" : "Devices";
                                             active: root.dev-switch-open;
                                             ghost: !root.dev-switch-open;
                                             clicked => { root.dev-switch-open = !root.dev-switch-open; }
@@ -1557,7 +1563,7 @@ export component MainWindow inherits Window {
                                     VC {
                                         Btn {
                                             small: true;
-                                            text: "Compacto";
+                                            text: Lang.es ? "Compacto" : "Compact";
                                             ghost: true;
                                             clicked => { root.call-more-open = false; root.compact-mode = true; }
                                         }
@@ -1577,7 +1583,7 @@ export component MainWindow inherits Window {
                                             spacing: 8px;
                                             VC { Text { text: "MIC"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
                                             Select { horizontal-stretch: 1; options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
-                                            VC { Text { text: "SALIDA"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
+                                            VC { Text { text: Lang.es ? "SALIDA" : "OUT"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
                                             Select { horizontal-stretch: 1; options: root.devices-out; current: root.out-name; picked(n) => { root.set-output(n); } }
                                         }
                                         HorizontalLayout {
@@ -1585,19 +1591,19 @@ export component MainWindow inherits Window {
                                             VC {
                                                 Btn {
                                                     small: true;
-                                                    text: root.side-on ? "Oírte ✓" : "Oírte";
+                                                    text: root.side-on ? (Lang.es ? "Oírte ✓" : "Sidetone ✓") : (Lang.es ? "Oírte" : "Sidetone");
                                                     active: root.side-on;
                                                     ghost: !root.side-on;
                                                     clicked => { root.set-side(!root.side-on); }
                                                 }
                                             }
-                                            VC { Text { text: "VOL PC"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
+                                            VC { Text { text: Lang.es ? "VOL PC" : "PC VOL"; color: Theme.muted; font-size: 9.5px; font-weight: 700; } }
                                             VC { width: 120px; HSlider { value <=> root.desk-vol; changed(v) => { root.set-desk-vol(v); } } }
                                             VC { width: 42px; Text { text: root.desk-vol-txt; color: Theme.dim; font-size: 10px; } }
                                             VC {
                                                 Btn {
                                                     small: true;
-                                                    text: root.desk-muted ? "Oír PC" : "Mudo PC";
+                                                    text: root.desk-muted ? (Lang.es ? "Oír PC" : "Unmute PC") : (Lang.es ? "Mudo PC" : "Mute PC");
                                                     active: root.desk-muted;
                                                     ghost: !root.desk-muted;
                                                     clicked => { root.toggle-desk-mute(); }
@@ -1629,7 +1635,7 @@ export component MainWindow inherits Window {
                                     alignment: center;
 
                                     VC { DockBtn {
-                                        label: root.mic-muted ? "Activar" : "Micro";
+                                        label: root.mic-muted ? (Lang.es ? "Activar" : "Unmute") : (Lang.es ? "Micro" : "Mic");
                                         icon: root.mic-muted
                                             ? "M1 1L23 23 M9 9V12A3 3 0 0 0 14.12 14.12 M15 9.34V4A3 3 0 0 0 9.66 2.34 M17 16.95A7 7 0 0 1 5 12V10 M12 19V23 M8 23H16"
                                             : "M12 1A3 3 0 0 0 9 4V12A3 3 0 0 0 15 12V4A3 3 0 0 0 12 1Z M19 10V12A7 7 0 0 1 5 12V10 M12 19V23 M8 23H16";
@@ -1638,7 +1644,7 @@ export component MainWindow inherits Window {
                                     } }
 
                                     VC { DockBtn {
-                                        label: root.deafened ? "Oír" : "Sonido";
+                                        label: root.deafened ? (Lang.es ? "Oír" : "Hear") : (Lang.es ? "Sonido" : "Audio");
                                         icon: root.deafened
                                             ? "M2 2L22 22 M3 18V12A9 9 0 0 1 12 3 M21 12V18 M3 19A2 2 0 0 0 5 21H6A2 2 0 0 0 8 19V16A2 2 0 0 0 6 14H3Z"
                                             : "M3 18V12A9 9 0 0 1 21 12V18 M21 19A2 2 0 0 1 19 21H18A2 2 0 0 1 16 19V16A2 2 0 0 1 18 14H21Z M3 19A2 2 0 0 0 5 21H6A2 2 0 0 0 8 19V16A2 2 0 0 0 6 14H3Z";
@@ -1647,7 +1653,7 @@ export component MainWindow inherits Window {
                                     } }
 
                                     VC { DockBtn {
-                                        label: "Pantalla";
+                                        label: Lang.es ? "Pantalla" : "Screen";
                                         icon: "M2 3H22V17H2Z M8 21H16 M12 17V21";
                                         active: root.share-screen-on;
                                         clicked => {
@@ -1657,7 +1663,7 @@ export component MainWindow inherits Window {
                                     } }
 
                                     VC { DockBtn {
-                                        label: "Cámara";
+                                        label: Lang.es ? "Cámara" : "Camera";
                                         icon: "M23 7L16 12L23 17Z M1 5H16V19H1Z";
                                         active: root.share-camera-on;
                                         clicked => {
@@ -1690,7 +1696,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     VC { DockBtn {
-                                        label: "Más";
+                                        label: Lang.es ? "Más" : "More";
                                         icon: "M5 11A1.5 1.5 0 1 1 5 14A1.5 1.5 0 1 1 5 11 M12 11A1.5 1.5 0 1 1 12 14A1.5 1.5 0 1 1 12 11 M19 11A1.5 1.5 0 1 1 19 14A1.5 1.5 0 1 1 19 11";
                                         active: root.share-desk-on || root.hold-on || root.all-muted;
                                         open: root.call-more-open;
@@ -1703,7 +1709,7 @@ export component MainWindow inherits Window {
                                     }
 
                                     VC { DockBtn {
-                                        label: "Colgar";
+                                        label: Lang.es ? "Colgar" : "Leave";
                                         icon: "M3 15C7 10 17 10 21 15 M3 15V18H7V15 M17 15V18H21V15";
                                         solid-danger: true;
                                         clicked => { if root.confirm-leave { root.confirm-leave-open = true; } else { root.hangup(); } }
@@ -1801,14 +1807,14 @@ export component MainWindow inherits Window {
                                                     VerticalLayout {
                                                         horizontal-stretch: 1; alignment: center; spacing: 1px;
                                                         Text { text: m.file-name; color: Theme.text; font-size: 11.5px; font-weight: 700; overflow: TextOverflow.elide; }
-                                                        Text { text: m.file-size + (m.mine ? " · enviado" : " · recibido"); color: Theme.muted; font-size: 9.5px; overflow: TextOverflow.elide; }
+                                                        Text { text: m.file-size + (m.mine ? (Lang.es ? " · enviado" : " · sent") : (Lang.es ? " · recibido" : " · received")); color: Theme.muted; font-size: 9.5px; overflow: TextOverflow.elide; }
                                                     }
                                                 }
                                                 if m.file-path != "": HorizontalLayout {
                                                     spacing: 5px;
-                                                    if m.is-image: Btn { small: true; height: 26px; text: "Ver"; primary: true; clicked => { root.preview-image(m.file-path); } }
-                                                    Btn { small: true; height: 26px; text: "Abrir"; ghost: m.is-image; clicked => { root.open-file(m.file-path); } }
-                                                    Btn { small: true; height: 26px; text: "Guardar…"; ghost: true; clicked => { root.save-file-as(m.file-path, m.file-name); } }
+                                                    if m.is-image: Btn { small: true; height: 26px; text: Lang.es ? "Ver" : "View"; primary: true; clicked => { root.preview-image(m.file-path); } }
+                                                    Btn { small: true; height: 26px; text: Lang.es ? "Abrir" : "Open"; ghost: m.is-image; clicked => { root.open-file(m.file-path); } }
+                                                    Btn { small: true; height: 26px; text: Lang.es ? "Guardar…" : "Save as…"; ghost: true; clicked => { root.save-file-as(m.file-path, m.file-name); } }
                                                 }
                                             }
                                         }
@@ -1821,8 +1827,8 @@ export component MainWindow inherits Window {
                                         VerticalLayout {
                                             padding: 14px;
                                             spacing: 4px;
-                                            Text { text: "Chat efímero de la llamada"; color: Theme.dim; font-size: 11.5px; font-weight: 700; }
-                                            Text { text: "Los mensajes se borran al colgar. Envía imágenes o archivos sin afectar a la voz."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                                            Text { text: Lang.es ? "Chat efímero de la llamada" : "Ephemeral call chat"; color: Theme.dim; font-size: 11.5px; font-weight: 700; }
+                                            Text { text: Lang.es ? "Los mensajes se borran al colgar. Envía imágenes o archivos sin afectar a la voz." : "Messages clear when you hang up. Share images or files without affecting voice."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                                         }
                                     }
                                 }
@@ -1838,19 +1844,19 @@ export component MainWindow inherits Window {
                                     padding: 10px;
                                     spacing: 6px;
                                     Text {
-                                        text: of.from + " envía " + (of.is-image ? "imagen" : "archivo");
+                                        text: of.from + (Lang.es ? " envía " : " sends ") + (of.is-image ? (Lang.es ? "imagen" : "image") : (Lang.es ? "archivo" : "file"));
                                         color: Theme.accent; font-size: 10.5px; font-weight: 800; overflow: TextOverflow.elide;
                                     }
                                     Text {
-                                        text: of.name + " (" + of.size-txt + ")" + (of.over-limit ? " · supera tu límite" : "");
+                                        text: of.name + " (" + of.size-txt + ")" + (of.over-limit ? (Lang.es ? " · supera tu límite" : " · exceeds your limit") : "");
                                         color: of.over-limit ? Theme.warn : Theme.text;
                                         font-size: 11px; font-weight: 600; wrap: word-wrap;
                                     }
                                     HorizontalLayout {
                                         spacing: 5px;
-                                        Btn { small: true; height: 26px; text: "Guardar"; primary: true; clicked => { root.respond-file-offer(of.id, 0); } }
-                                        Btn { small: true; height: 26px; text: "Elegir…"; ghost: true; clicked => { root.respond-file-offer(of.id, 1); } }
-                                        Btn { small: true; height: 26px; text: "No"; danger: true; clicked => { root.respond-file-offer(of.id, 2); } }
+                                        Btn { small: true; height: 26px; text: Lang.es ? "Guardar" : "Save"; primary: true; clicked => { root.respond-file-offer(of.id, 0); } }
+                                        Btn { small: true; height: 26px; text: Lang.es ? "Elegir…" : "Choose…"; ghost: true; clicked => { root.respond-file-offer(of.id, 1); } }
+                                        Btn { small: true; height: 26px; text: Lang.es ? "No" : "Decline"; danger: true; clicked => { root.respond-file-offer(of.id, 2); } }
                                     }
                                 }
                             }
@@ -1876,8 +1882,8 @@ export component MainWindow inherits Window {
                             // barra de acciones rápidas de chat
                             HorizontalLayout {
                                 spacing: 4px;
-                                Btn { small: true; height: 28px; icon: "M3 3H21V21H3Z M8.5 10A1.5 1.5 0 1 0 8.5 7A1.5 1.5 0 1 0 8.5 10Z M21 15L16 10L5 21"; text: "Img"; ghost: true; clicked => { root.send-clip-image(); } }
-                                Btn { small: true; height: 28px; icon: "M21.44 11.05L12.25 20.24A6 6 0 0 1 3.76 11.75L12.95 2.56A4 4 0 0 1 18.61 8.22L9.41 17.41A2 2 0 0 1 6.59 14.59L15.07 6.1"; text: "Archivo"; ghost: true; clicked => { root.pick-send-file(); } }
+                                Btn { small: true; height: 28px; icon: "M3 3H21V21H3Z M8.5 10A1.5 1.5 0 1 0 8.5 7A1.5 1.5 0 1 0 8.5 10Z M21 15L16 10L5 21"; text: Lang.es ? "Img" : "Image"; ghost: true; clicked => { root.send-clip-image(); } }
+                                Btn { small: true; height: 28px; icon: "M21.44 11.05L12.25 20.24A6 6 0 0 1 3.76 11.75L12.95 2.56A4 4 0 0 1 18.61 8.22L9.41 17.41A2 2 0 0 1 6.59 14.59L15.07 6.1"; text: Lang.es ? "Archivo" : "File"; ghost: true; clicked => { root.pick-send-file(); } }
                                 Rectangle { horizontal-stretch: 1; }
                                 VC { IconBtn { width: 28px; height: 28px; icon: "M22 19A2 2 0 0 1 20 21H4A2 2 0 0 1 2 19V5A2 2 0 0 1 4 3H9L11 6H20A2 2 0 0 1 22 8Z"; tint: Theme.muted; clicked => { root.open-downloads(); } } }
                             }
@@ -1886,7 +1892,7 @@ export component MainWindow inherits Window {
                                 spacing: 6px;
                                 Field {
                                     horizontal-stretch: 1;
-                                    placeholder: "Escribe un mensaje…";
+                                    placeholder: Lang.es ? "Escribe un mensaje…" : "Write a message…";
                                     text <=> root.chat-text;
                                     accepted(t) => { root.send-chat(t); root.chat-text = ""; }
                                 }
@@ -1915,14 +1921,14 @@ export component MainWindow inherits Window {
                             spacing: 20px;
 
                             HorizontalLayout {
-                                Text { text: "Ajustes"; color: Theme.text; font-size: 24px; font-weight: 800; vertical-alignment: center; }
+                                Text { text: Lang.es ? "Ajustes" : "Settings"; color: Theme.text; font-size: 24px; font-weight: 800; vertical-alignment: center; }
                                 Rectangle { horizontal-stretch: 1; }
-                                Text { text: "Se guardan automáticamente"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                                Text { text: Lang.es ? "Se guardan automáticamente" : "Saved automatically"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
                             }
 
                             Field {
                                 icon: "M11 19A8 8 0 1 0 11 3A8 8 0 1 0 11 19Z M21 21L16.65 16.65";
-                                placeholder: "Buscar ajuste… (eco, overlay, tecla, noche, archivo…)";
+                                placeholder: Lang.es ? "Buscar ajuste… (eco, overlay, tecla, idioma…)" : "Search settings… (echo, overlay, hotkey, language…)";
                                 text <=> root.settings-search;
                                 edited(t) => { root.search-settings(t); }
                                 accepted(t) => { root.search-settings(t); }
@@ -1934,11 +1940,11 @@ export component MainWindow inherits Window {
                                 background: Theme.warn-soft;
                                 border-width: 1px;
                                 border-color: Theme.warn-edge;
-                                Text { width: 100%; height: 100%; text: "No hay resultados para «" + root.settings-search + "»."; color: Theme.warn; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: TextOverflow.elide; }
+                                Text { width: 100%; height: 100%; text: (Lang.es ? "No hay resultados para «" : "No results for “") + root.settings-search + (Lang.es ? "»." : "”."); color: Theme.warn; font-size: 12px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; overflow: TextOverflow.elide; }
                             }
 
                             Seg {
-                                opts: ["Básico", "Avanzado"];
+                                opts: Lang.es ? ["Básico", "Avanzado"] : ["Basic", "Advanced"];
                                 val: root.show-advanced ? 1 : 0;
                                 picked(i) => {
                                     root.show-advanced = (i == 1);
@@ -1948,69 +1954,79 @@ export component MainWindow inherits Window {
                             }
 
                             if root.sec-profile-visible: SettingsCard {
-                                SecHead { label: "Perfil y dispositivos"; icon: "M20 21V19A4 4 0 0 0 16 15H8A4 4 0 0 0 4 19V21 M12 11A4 4 0 1 0 12 3A4 4 0 1 0 12 11"; }
+                                SecHead { label: Lang.es ? "Perfil y dispositivos" : "Profile & devices"; icon: "M20 21V19A4 4 0 0 0 16 15H8A4 4 0 0 0 4 19V21 M12 11A4 4 0 1 0 12 3A4 4 0 1 0 12 11"; }
+                                HorizontalLayout {
+                                    spacing: 10px;
+                                    Text { width: 110px; text: Lang.es ? "Idioma / Language" : "Language / Idioma"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                    Seg {
+                                        horizontal-stretch: 1;
+                                        opts: ["English", "Español"];
+                                        val: Lang.es ? 1 : 0;
+                                        picked(i) => { root.set-lang(i == 1 ? "es" : "en"); }
+                                    }
+                                }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; placeholder: "Tu nombre visible"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); } }
-                                    VC { Btn { small: true; height: 36px; text: "Guardar"; primary: true; clicked => { root.set-my-name(root.my-name); } } }
+                                    Field { horizontal-stretch: 1; placeholder: Lang.es ? "Tu nombre visible" : "Your display name"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); } }
+                                    VC { Btn { small: true; height: 36px; text: Lang.es ? "Guardar" : "Save"; primary: true; clicked => { root.set-my-name(root.my-name); } } }
                                 }
-                                Text { text: "Micrófono (recuerda ajustes por dispositivo)"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                                Text { text: Lang.es ? "Micrófono (recuerda ajustes por dispositivo)" : "Microphone (remembers settings per device)"; color: Theme.dim; font-size: 11px; font-weight: 600; }
                                 Select { options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
-                                Text { text: "Salida de audio"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                                Text { text: Lang.es ? "Salida de audio" : "Audio output"; color: Theme.dim; font-size: 11px; font-weight: 600; }
                                 Select { options: root.devices-out; current: root.out-name; picked(n) => { root.set-output(n); } }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Btn { small: true; icon: "M23 4V10H17 M1 20V14H7 M3.51 9A9 9 0 0 1 18.36 5.64L23 10 M1 14L5.64 18.36A9 9 0 0 0 20.49 15"; text: "Actualizar lista"; clicked => { root.refresh-devices(); } }
-                                    Btn { small: true; icon: "M11 5L6 9H2V15H6L11 19Z M15.54 8.46A5 5 0 0 1 15.54 15.54"; text: "Tono de prueba"; ghost: true; clicked => { root.test-output-tone(); } }
+                                    Btn { small: true; icon: "M23 4V10H17 M1 20V14H7 M3.51 9A9 9 0 0 1 18.36 5.64L23 10 M1 14L5.64 18.36A9 9 0 0 0 20.49 15"; text: Lang.es ? "Actualizar lista" : "Refresh devices"; clicked => { root.refresh-devices(); } }
+                                    Btn { small: true; icon: "M11 5L6 9H2V15H6L11 19Z M15.54 8.46A5 5 0 0 1 15.54 15.54"; text: Lang.es ? "Tono de prueba" : "Test tone"; ghost: true; clicked => { root.test-output-tone(); } }
                                 }
                             }
 
                             if root.sec-mic-visible: SettingsCard {
-                                SecHead { label: "Micrófono y filtros"; icon: "M12 1A3 3 0 0 0 9 4V12A3 3 0 0 0 15 12V4A3 3 0 0 0 12 1Z M19 10V12A7 7 0 0 1 5 12V10 M12 19V23 M8 23H16"; can-reset: true; reset() => { root.reset-category(0); } }
-                                Seg { opts: ["Abierto", "Por voz", "Pulsar para hablar"]; val: root.mic-mode; picked(i) => { root.set-mic-mode(i); } }
-                                Text { text: "Umbral de voz"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                                SecHead { label: Lang.es ? "Micrófono y filtros" : "Microphone & filters"; icon: "M12 1A3 3 0 0 0 9 4V12A3 3 0 0 0 15 12V4A3 3 0 0 0 12 1Z M19 10V12A7 7 0 0 1 5 12V10 M12 19V23 M8 23H16"; can-reset: true; reset() => { root.reset-category(0); } }
+                                Seg { opts: Lang.es ? ["Abierto", "Por voz", "Pulsar para hablar"] : ["Open mic", "Voice activity", "Push to talk"]; val: root.mic-mode; picked(i) => { root.set-mic-mode(i); } }
+                                Text { text: Lang.es ? "Umbral de voz" : "Voice threshold"; color: Theme.dim; font-size: 11px; font-weight: 600; }
                                 HSlider { value <=> root.threshold; changed(v) => { root.set-threshold(v); } }
                                 MeterH { level: root.mic-level * 4; notch: root.threshold; }
-                                ToggleRow { title: "Cancelación de eco (AEC3)"; subtitle: "Recomendado si usas altavoces. Coste 0 apagado."; checked: root.aec-enabled; toggled => { root.toggle-aec(); } }
-                                ToggleRow { title: "Igualar volúmenes (suave)"; subtitle: "Acerca cada voz al mismo nivel sin amplificar el ruido de fondo."; checked: root.auto-level; toggled => { root.toggle-auto-level(); } }
-                                Text { text: "Reducción de ruido de fondo"; color: Theme.dim; font-size: 11px; font-weight: 600; }
-                                Seg { opts: ["Off", "Suave", "Media", "Alta"]; val: root.ns-level; picked(i) => { root.set-ns-level(i); } }
+                                ToggleRow { title: Lang.es ? "Cancelación de eco (AEC3)" : "Echo cancellation (AEC3)"; subtitle: Lang.es ? "Recomendado si usas altavoces. Coste 0 apagado." : "Recommended when using speakers. Zero cost when off."; checked: root.aec-enabled; toggled => { root.toggle-aec(); } }
+                                ToggleRow { title: Lang.es ? "Igualar volúmenes (suave)" : "Auto voice leveler (gentle)"; subtitle: Lang.es ? "Acerca cada voz al mismo nivel sin amplificar el ruido de fondo." : "Balances quiet and loud voices without boosting background noise."; checked: root.auto-level; toggled => { root.toggle-auto-level(); } }
+                                Text { text: Lang.es ? "Reducción de ruido de fondo" : "Noise suppression"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                                Seg { opts: Lang.es ? ["Off", "Suave", "Media", "Alta"] : ["Off", "Low", "Medium", "High"]; val: root.ns-level; picked(i) => { root.set-ns-level(i); } }
                                 if root.ns-level > 0: VerticalLayout {
                                     spacing: 5px;
                                     HorizontalLayout {
-                                        Text { text: "Intensidad del filtro"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                                        Text { text: Lang.es ? "Intensidad del filtro" : "Filter strength"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
                                         Text { text: root.ns-mix-txt; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                     }
                                     HSlider { value <=> root.ns-mix; changed(v) => { root.set-ns-mix(v); } }
                                 }
                                 HorizontalLayout {
-                                    Text { text: "Ganancia de micro"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                                    Text { text: Lang.es ? "Ganancia de micro" : "Mic gain"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
                                     Text { text: root.mic-gain-txt; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                 }
                                 HSlider { value <=> root.mic-gain; changed(v) => { root.set-mic-gain(v); } }
                                 HorizontalLayout {
-                                    Text { text: "Volumen general de llamada"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                                    Text { text: Lang.es ? "Volumen general de llamada" : "Master call volume"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
                                     Text { text: root.master-vol-txt; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                 }
                                 HSlider { value <=> root.master-vol; changed(v) => { root.set-master-vol(v); } }
-                                Text { text: "Volumen de avisos y timbre"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                                Text { text: Lang.es ? "Volumen de avisos y timbre" : "Alerts & ringtone volume"; color: Theme.dim; font-size: 11px; font-weight: 600; }
                                 HSlider { value <=> root.sounds; changed(v) => { root.set-sounds(v); } }
                                 ToggleRow {
-                                    title: "Oírte hablar (Sidetone)";
-                                    subtitle: "Tu voz vuelve en local sin pasar por la red. Con altavoces puede acoplar.";
+                                    title: Lang.es ? "Oírte hablar (Sidetone)" : "Mic monitoring (Sidetone)";
+                                    subtitle: Lang.es ? "Tu voz vuelve en local sin pasar por la red. Con altavoces puede acoplar." : "Hear your voice locally with zero network hop. May feed back with speakers.";
                                     checked: root.side-on;
                                     toggled => { root.set-side(!root.side-on); }
                                 }
                                 if root.side-on: VerticalLayout {
                                     spacing: 6px;
                                     HorizontalLayout {
-                                        Text { text: "Volumen de tu propia voz"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                                        Text { text: Lang.es ? "Volumen de tu propia voz" : "Sidetone volume"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
                                         Text { text: root.side-vol-txt; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                     }
                                     HSlider { value <=> root.side-vol; changed(v) => { root.set-side-vol(v); } }
                                     ToggleRow {
-                                        title: "Solo durante llamadas";
-                                        subtitle: "En la prueba de micro ya te oyes; así no se dobla.";
+                                        title: Lang.es ? "Solo durante llamadas" : "Only during calls";
+                                        subtitle: Lang.es ? "En la prueba de micro ya te oyes; así no se dobla." : "Avoids doubling during mic test.";
                                         checked: root.side-call-only;
                                         toggled => { root.set-side-call-only(!root.side-call-only); }
                                     }
@@ -2018,14 +2034,14 @@ export component MainWindow inherits Window {
                                 if root.show-advanced: VerticalLayout {
                                     spacing: 6px;
                                     HorizontalLayout {
-                                        Text { text: "Cola al soltar PTT"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
+                                        Text { text: Lang.es ? "Cola al soltar PTT" : "PTT release tail"; color: Theme.dim; font-size: 11px; font-weight: 600; horizontal-stretch: 1; }
                                         Text { text: root.ptt-tail-txt; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                     }
                                     HSlider { value <=> root.ptt-tail; changed(v) => { root.set-ptt-tail(v); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Btn { small: true; text: root.mic-test ? "Detener prueba" : "Probar mi micro"; active: root.mic-test; clicked => { root.toggle-mic-test(); } }
+                                    Btn { small: true; text: root.mic-test ? (Lang.es ? "Detener prueba" : "Stop test") : (Lang.es ? "Probar mi micro" : "Test mic"); active: root.mic-test; clicked => { root.toggle-mic-test(); } }
                                     if root.show-advanced: Btn { small: true; text: "0 %"; ghost: root.test-loss != 0; active: root.test-loss == 0; clicked => { root.set-test-loss(0); } }
                                     if root.show-advanced: Btn { small: true; text: "5 %"; ghost: root.test-loss != 5; active: root.test-loss == 5; clicked => { root.set-test-loss(5); } }
                                     if root.show-advanced: Btn { small: true; text: "15 %"; ghost: root.test-loss != 15; active: root.test-loss == 15; clicked => { root.set-test-loss(15); } }
@@ -2034,13 +2050,13 @@ export component MainWindow inherits Window {
                             }
 
                             if root.sec-presets-visible: SettingsCard {
-                                SecHead { label: "Presets de audio"; icon: "M4 21V14 M4 10V3 M12 21V12 M12 8V3 M20 21V16 M20 12V3 M1 14H7 M9 8H15 M17 16H23"; }
-                                if root.show-tooltips: Text { text: "Aplica al instante un paquete completo de micro, ruido, eco y volúmenes."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                                SecHead { label: Lang.es ? "Presets de audio" : "Audio presets"; icon: "M4 21V14 M4 10V3 M12 21V12 M12 8V3 M20 21V16 M20 12V3 M1 14H7 M9 8H15 M17 16H23"; }
+                                if root.show-tooltips: Text { text: Lang.es ? "Aplica al instante un paquete completo de micro, ruido, eco y volúmenes." : "One-click bundle of mic mode, noise, echo, and volume settings."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    Btn { small: true; text: "Juego"; primary: true; clicked => { root.apply-preset("Juego"); } }
-                                    Btn { small: true; text: "Charla"; clicked => { root.apply-preset("Charla"); } }
-                                    Btn { small: true; text: "Noche"; clicked => { root.apply-preset("Noche"); } }
+                                    Btn { small: true; text: Lang.es ? "Juego" : "Gaming"; primary: true; clicked => { root.apply-preset("Juego"); } }
+                                    Btn { small: true; text: Lang.es ? "Charla" : "Chat"; clicked => { root.apply-preset("Charla"); } }
+                                    Btn { small: true; text: Lang.es ? "Noche" : "Night"; clicked => { root.apply-preset("Noche"); } }
                                     Rectangle { horizontal-stretch: 1; }
                                     for pn in root.preset-names: Rectangle {
                                         height: 30px; max-width: 170px; border-radius: 8px;
@@ -2055,123 +2071,123 @@ export component MainWindow inherits Window {
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Field { horizontal-stretch: 1; placeholder: "Nombre para guardar los ajustes actuales…"; text <=> root.preset-name-typed; accepted(n) => { root.save-preset(n); } }
-                                    VC { Btn { small: true; height: 36px; text: "Guardar preset"; enabled: root.preset-name-typed != ""; clicked => { root.save-preset(root.preset-name-typed); } } }
+                                    Field { horizontal-stretch: 1; placeholder: Lang.es ? "Nombre para guardar los ajustes actuales…" : "Name to save current settings…"; text <=> root.preset-name-typed; accepted(n) => { root.save-preset(n); } }
+                                    VC { Btn { small: true; height: 36px; text: Lang.es ? "Guardar preset" : "Save preset"; enabled: root.preset-name-typed != ""; clicked => { root.save-preset(root.preset-name-typed); } } }
                                 }
                             }
 
                             if root.sec-keys-visible: SettingsCard {
-                                SecHead { label: "Atajos pasivos (no roban tecla al juego)"; icon: "M2 6H22V18H2Z M6 10H6.01 M10 10H10.01 M14 10H14.01 M18 10H18.01 M8 14H16"; can-reset: true; reset() => { root.reset-category(1); } }
+                                SecHead { label: Lang.es ? "Atajos pasivos (no roban tecla al juego)" : "Passive hotkeys (never steal game keys)"; icon: "M2 6H22V18H2Z M6 10H6.01 M10 10H10.01 M14 10H14.01 M18 10H18.01 M8 14H16"; can-reset: true; reset() => { root.reset-category(1); } }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "Pulsar para hablar"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.ptt-key == "—" ? "Asignar" : root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } } }
+                                    Text { text: Lang.es ? "Pulsar para hablar" : "Push to talk"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.ptt-key == "—" ? (Lang.es ? "Asignar" : "Bind") : root.ptt-key; active: root.ptt-key != "—"; clicked => { root.capture-key(0); } } }
                                     VC { IconBtn { icon: "M18 6L6 18 M6 6L18 18"; tint: Theme.muted; clicked => { root.clear-key(0); } } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "Silenciar micro"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.mute-key == "—" ? "Asignar" : root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } } }
+                                    Text { text: Lang.es ? "Silenciar micro" : "Mute mic"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.mute-key == "—" ? (Lang.es ? "Asignar" : "Bind") : root.mute-key; active: root.mute-key != "—"; clicked => { root.capture-key(1); } } }
                                     VC { IconBtn { icon: "M18 6L6 18 M6 6L18 18"; tint: Theme.muted; clicked => { root.clear-key(1); } } }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Text { text: "Ensordecer"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
-                                    VC { Btn { small: true; text: root.deafen-key == "—" ? "Asignar" : root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } } }
+                                    Text { text: Lang.es ? "Ensordecer" : "Deafen"; color: Theme.text; font-size: 12.5px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; }
+                                    VC { Btn { small: true; text: root.deafen-key == "—" ? (Lang.es ? "Asignar" : "Bind") : root.deafen-key; active: root.deafen-key != "—"; clicked => { root.capture-key(2); } } }
                                     VC { IconBtn { icon: "M18 6L6 18 M6 6L18 18"; tint: Theme.muted; clicked => { root.clear-key(2); } } }
                                 }
-                                ToggleRow { title: "PTT por pulsación (toggle)"; subtitle: "Una pulsación abre el micro y otra lo cierra."; checked: root.ptt-toggle; toggled => { root.toggle-ptt-toggle(); } }
+                                ToggleRow { title: Lang.es ? "PTT por pulsación (toggle)" : "Toggle PTT"; subtitle: Lang.es ? "Una pulsación abre el micro y otra lo cierra." : "Press once to open mic, again to close."; checked: root.ptt-toggle; toggled => { root.toggle-ptt-toggle(); } }
                             }
 
                             if root.sec-behavior-visible: SettingsCard {
-                                SecHead { label: "Comportamiento"; icon: "M12 22S20 18 20 12V5L12 2L4 5V12C4 18 12 22 12 22Z"; can-reset: true; reset() => { root.reset-category(2); } }
-                                ToggleRow { title: "Cerrar a bandeja del sistema"; subtitle: "Sigue junto al reloj con consumo mínimo de RAM."; checked: root.close-to-tray; toggled => { root.toggle-close-to-tray(); } }
-                                ToggleRow { title: "No suspender Windows en llamada"; subtitle: "Evita que el PC se duerma mientras hablas."; checked: root.prevent-sleep; toggled => { root.toggle-prevent-sleep(); } }
-                                ToggleRow { title: "Recordar micro silenciado"; subtitle: "Al abrir la app queda como lo dejaste."; checked: root.remember-mute; toggled => { root.toggle-remember-mute(); } }
-                                ToggleRow { title: "Confirmar antes de colgar"; subtitle: "Pide confirmación para no colgar sin querer."; checked: root.confirm-leave; toggled => { root.toggle-confirm-leave(); } }
-                                ToggleRow { title: "Sonidos al entrar y salir"; checked: root.join-leave-sounds; toggled => { root.toggle-join-leave-sounds(); } }
-                                ToggleRow { title: "Silenciar avisos en llamada"; checked: root.mute-notes-in-call; toggled => { root.toggle-mute-notes(); } }
-                                ToggleRow { title: "Mostrar ayudas breves"; subtitle: "Los textos informativos bajo cada opción."; checked: root.show-tooltips; toggled => { root.toggle-show-tooltips(); } }
+                                SecHead { label: Lang.es ? "Comportamiento" : "Behavior"; icon: "M12 22S20 18 20 12V5L12 2L4 5V12C4 18 12 22 12 22Z"; can-reset: true; reset() => { root.reset-category(2); } }
+                                ToggleRow { title: Lang.es ? "Cerrar a bandeja del sistema" : "Close to system tray"; subtitle: Lang.es ? "Sigue junto al reloj con consumo mínimo de RAM." : "Stays in the tray with minimal RAM usage."; checked: root.close-to-tray; toggled => { root.toggle-close-to-tray(); } }
+                                ToggleRow { title: Lang.es ? "No suspender Windows en llamada" : "Prevent sleep during calls"; subtitle: Lang.es ? "Evita que el PC se duerma mientras hablas." : "Keeps Windows awake while talking."; checked: root.prevent-sleep; toggled => { root.toggle-prevent-sleep(); } }
+                                ToggleRow { title: Lang.es ? "Recordar micro silenciado" : "Remember mic mute"; subtitle: Lang.es ? "Al abrir la app queda como lo dejaste." : "Restores mute state on startup."; checked: root.remember-mute; toggled => { root.toggle-remember-mute(); } }
+                                ToggleRow { title: Lang.es ? "Confirmar antes de colgar" : "Confirm before leaving"; subtitle: Lang.es ? "Pide confirmación para no colgar sin querer." : "Prevents accidental hang-ups."; checked: root.confirm-leave; toggled => { root.toggle-confirm-leave(); } }
+                                ToggleRow { title: Lang.es ? "Sonidos al entrar y salir" : "Join / leave sounds"; checked: root.join-leave-sounds; toggled => { root.toggle-join-leave-sounds(); } }
+                                ToggleRow { title: Lang.es ? "Silenciar avisos en llamada" : "Silence notifications in call"; checked: root.mute-notes-in-call; toggled => { root.toggle-mute-notes(); } }
+                                ToggleRow { title: Lang.es ? "Mostrar ayudas breves" : "Show short hints"; subtitle: Lang.es ? "Los textos informativos bajo cada opción." : "Helpful captions below each setting."; checked: root.show-tooltips; toggled => { root.toggle-show-tooltips(); } }
                                 if root.show-advanced: HorizontalLayout {
                                     padding-top: 6px; spacing: 10px;
-                                    Text { text: "Límite de archivo:"; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                                    Text { text: Lang.es ? "Límite de archivo:" : "File size limit:"; color: Theme.dim; font-size: 12px; font-weight: 600; vertical-alignment: center; }
                                     VC { Seg { horizontal-stretch: 1; opts: ["25 MB", "100 MB", "250 MB", "1 GB"]; val: root.max-file-mb <= 25 ? 0 : (root.max-file-mb <= 100 ? 1 : (root.max-file-mb <= 250 ? 2 : 3)); picked(i) => { root.set-max-file-mb(i == 0 ? 25 : (i == 1 ? 100 : (i == 2 ? 250 : 1024))); } } }
                                 }
                             }
 
                             if root.sec-overlay-visible: SettingsCard {
-                                SecHead { label: "Overlay sobre el juego"; icon: "M12 2L2 7L12 12L22 7L12 2Z M2 17L12 22L22 17 M2 12L12 17L22 12"; can-reset: true; reset() => { root.reset-category(2); } }
-                                ToggleRow { title: "Overlay sobre el juego"; subtitle: "Solo en llamada. No roba foco ni clics (0 GPU)."; checked: root.overlay-enabled; toggled => { root.toggle-overlay(); } }
+                                SecHead { label: Lang.es ? "Overlay sobre el juego" : "In-game overlay"; icon: "M12 2L2 7L12 12L22 7L12 2Z M2 17L12 22L22 17 M2 12L12 17L22 12"; can-reset: true; reset() => { root.reset-category(2); } }
+                                ToggleRow { title: Lang.es ? "Overlay sobre el juego" : "In-game overlay"; subtitle: Lang.es ? "Solo en llamada. No roba foco ni clics (0 GPU)." : "Only during calls. Click-through, zero GPU."; checked: root.overlay-enabled; toggled => { root.toggle-overlay(); } }
                                 HorizontalLayout {
                                     spacing: 10px;
-                                    Text { width: 72px; text: "Esquina"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { width: 72px; text: Lang.es ? "Esquina" : "Corner"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                                     Seg { horizontal-stretch: 1; opts: ["↖", "↗", "↙", "↘"]; val: root.ov-corner; picked(i) => { root.set-overlay-cfg(i, root.ov-alpha, root.ov-scale, root.ov-monitor, root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 10px;
-                                    Text { width: 72px; text: "Tamaño"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
+                                    Text { width: 72px; text: Lang.es ? "Tamaño" : "Size"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
                                     Seg { horizontal-stretch: 1; opts: ["S", "M", "L"]; val: root.ov-scale; picked(i) => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, i, root.ov-monitor, root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
                                 }
                                 HorizontalLayout {
                                     spacing: 10px;
                                     Text { width: 72px; text: "Monitor"; color: Theme.dim; font-size: 11.5px; font-weight: 600; vertical-alignment: center; }
-                                    Seg { horizontal-stretch: 1; opts: ["Primario", "Secundario"]; val: root.ov-monitor; picked(i) => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, i, root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
+                                    Seg { horizontal-stretch: 1; opts: Lang.es ? ["Primario", "Secundario"] : ["Primary", "Secondary"]; val: root.ov-monitor; picked(i) => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, i, root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
                                 }
                                 HorizontalLayout {
-                                    Text { text: "Opacidad"; color: Theme.dim; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; }
+                                    Text { text: Lang.es ? "Opacidad" : "Opacity"; color: Theme.dim; font-size: 11.5px; font-weight: 600; horizontal-stretch: 1; }
                                     Text { text: round(root.ov-alpha * 100) + " %"; color: Theme.accent; font-size: 11px; font-weight: 700; }
                                 }
                                 HSlider { value <=> root.ov-alpha; changed(v) => { root.set-overlay-cfg(root.ov-corner, v, root.ov-scale, root.ov-monitor, root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
-                                ToggleRow { title: "Mostrar ping en el overlay"; checked: root.ov-show-ping; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, !root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
-                                ToggleRow { title: "Mostrar nombres"; subtitle: "Desactivado solo muestra cuántos hablan."; checked: root.ov-show-names; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, root.ov-show-ping, !root.ov-show-names, root.ov-autohide); } }
-                                ToggleRow { title: "Auto-ocultar en silencio"; subtitle: "Se oculta tras 10 s y reaparece al hablar."; checked: root.ov-autohide; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, root.ov-show-ping, root.ov-show-names, !root.ov-autohide); } }
+                                ToggleRow { title: Lang.es ? "Mostrar ping en el overlay" : "Show ping on overlay"; checked: root.ov-show-ping; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, !root.ov-show-ping, root.ov-show-names, root.ov-autohide); } }
+                                ToggleRow { title: Lang.es ? "Mostrar nombres" : "Show names"; subtitle: Lang.es ? "Desactivado solo muestra cuántos hablan." : "When off, shows speaker count only."; checked: root.ov-show-names; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, root.ov-show-ping, !root.ov-show-names, root.ov-autohide); } }
+                                ToggleRow { title: Lang.es ? "Auto-ocultar en silencio" : "Auto-hide when quiet"; subtitle: Lang.es ? "Se oculta tras 10 s y reaparece al hablar." : "Hides after 10 s of silence, reappears on speech."; checked: root.ov-autohide; toggled => { root.set-overlay-cfg(root.ov-corner, root.ov-alpha, root.ov-scale, root.ov-monitor, root.ov-show-ping, root.ov-show-names, !root.ov-autohide); } }
                             }
 
                             if root.sec-overlay-visible: SettingsCard {
-                                SecHead { label: "Ventana y modo juego"; icon: "M6 12H10 M8 10V14 M15 13H15.01 M18 11H18.01 M4 6H20A2 2 0 0 1 22 8V16A2 2 0 0 1 20 18H4A2 2 0 0 1 2 16V8A2 2 0 0 1 4 6Z"; }
-                                ToggleRow { title: "Siempre encima"; subtitle: "Mantiene la ventana delante del resto."; checked: root.win-topmost; toggled => { root.toggle-always-top(); } }
-                                ToggleRow { title: "Modo juego"; subtitle: "Activa siempre encima + overlay + modo compacto + avisos fuera."; checked: root.gaming-mode; toggled => { root.toggle-gaming(); } }
+                                SecHead { label: Lang.es ? "Ventana y modo juego" : "Window & gaming mode"; icon: "M6 12H10 M8 10V14 M15 13H15.01 M18 11H18.01 M4 6H20A2 2 0 0 1 22 8V16A2 2 0 0 1 20 18H4A2 2 0 0 1 2 16V8A2 2 0 0 1 4 6Z"; }
+                                ToggleRow { title: Lang.es ? "Siempre encima" : "Always on top"; subtitle: Lang.es ? "Mantiene la ventana delante del resto." : "Keeps the window above other apps."; checked: root.win-topmost; toggled => { root.toggle-always-top(); } }
+                                ToggleRow { title: Lang.es ? "Modo juego" : "Gaming mode"; subtitle: Lang.es ? "Activa siempre encima + overlay + modo compacto + avisos fuera." : "Enables always-on-top, overlay, compact mode, and quiet alerts."; checked: root.gaming-mode; toggled => { root.toggle-gaming(); } }
                             }
 
                             if root.sec-diag-visible: SettingsCard {
-                                SecHead { label: "Diagnóstico y copias"; icon: "M22 12H18L15 21L9 3L6 12H2"; }
+                                SecHead { label: Lang.es ? "Diagnóstico y copias" : "Diagnostics & backups"; icon: "M22 12H18L15 21L9 3L6 12H2"; }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Btn { small: true; text: "Diagnóstico"; clicked => { root.quick-diag(); } }
-                                    Btn { small: true; text: "Informe (.txt)"; clicked => { root.save-report(); } }
-                                    Btn { small: true; text: "Exportar copia"; ghost: true; clicked => { root.export-backup(); } }
-                                    Btn { small: true; text: "Importar copia"; ghost: true; clicked => { root.import-backup(); } }
+                                    Btn { small: true; text: Lang.es ? "Diagnóstico" : "Quick diag"; clicked => { root.quick-diag(); } }
+                                    Btn { small: true; text: Lang.es ? "Informe (.txt)" : "Report (.txt)"; clicked => { root.save-report(); } }
+                                    Btn { small: true; text: Lang.es ? "Exportar copia" : "Export backup"; ghost: true; clicked => { root.export-backup(); } }
+                                    Btn { small: true; text: Lang.es ? "Importar copia" : "Import backup"; ghost: true; clicked => { root.import-backup(); } }
                                 }
                                 if root.show-advanced: VerticalLayout {
                                     spacing: 8px;
                                     ToggleRow {
-                                        title: "Modo Debug";
-                                        subtitle: "Panel técnico en vivo y resumen de llamadas. Apagado = coste 0.";
+                                        title: Lang.es ? "Modo Debug" : "Debug Mode";
+                                        subtitle: Lang.es ? "Panel técnico en vivo y resumen de llamadas. Apagado = coste 0." : "Live telemetry panel and call summaries. Zero cost when off.";
                                         checked: root.dbg-on;
                                         toggled => { root.toggle-debug(); }
                                     }
                                     ToggleRow {
-                                        title: "Resumen de calidad al colgar";
-                                        subtitle: "Abre el panel automáticamente al terminar la llamada.";
+                                        title: Lang.es ? "Resumen de calidad al colgar" : "Call summary on hang-up";
+                                        subtitle: Lang.es ? "Abre el panel automáticamente al terminar la llamada." : "Automatically opens the panel after each call.";
                                         checked: root.dbg-summary;
                                         toggled => { root.toggle-dbg-summary(!root.dbg-summary); }
                                     }
                                     HorizontalLayout {
                                         spacing: 8px;
-                                        Btn { small: true; text: "Abrir panel"; enabled: root.dbg-on; clicked => { root.open-debug-panel(); } }
-                                        Btn { small: true; text: "Exportar debug"; enabled: root.dbg-on; clicked => { root.export-debug-report(); } }
-                                        Btn { small: true; text: "Reiniciar datos"; ghost: true; enabled: root.dbg-on; clicked => { root.reset-diag-stats(); } }
+                                        Btn { small: true; text: Lang.es ? "Abrir panel" : "Open panel"; enabled: root.dbg-on; clicked => { root.open-debug-panel(); } }
+                                        Btn { small: true; text: Lang.es ? "Exportar debug" : "Export debug"; enabled: root.dbg-on; clicked => { root.export-debug-report(); } }
+                                        Btn { small: true; text: Lang.es ? "Reiniciar datos" : "Reset stats"; ghost: true; enabled: root.dbg-on; clicked => { root.reset-diag-stats(); } }
                                     }
                                 }
                                 HorizontalLayout {
                                     spacing: 8px;
-                                    Btn { small: true; text: "Repetir guía inicial"; ghost: true; clicked => { root.restart-wizard(); } }
-                                    Btn { small: true; text: "Restablecer ajustes"; ghost: true; clicked => { root.reset-settings(); } }
+                                    Btn { small: true; text: Lang.es ? "Repetir guía inicial" : "Run setup wizard"; ghost: true; clicked => { root.restart-wizard(); } }
+                                    Btn { small: true; text: Lang.es ? "Restablecer ajustes" : "Reset settings"; ghost: true; clicked => { root.reset-settings(); } }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
                                     Rectangle { horizontal-stretch: 1; }
-                                    Text { text: "Autor: Dragon56YT · Uso no comercial (LICENSE)"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+                                    Text { text: Lang.es ? "Autor: Dragon56YT · Uso no comercial (LICENSE)" : "Author: Dragon56YT · Non-commercial use (LICENSE)"; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
                                 }
                             }
                         }
@@ -2187,7 +2203,7 @@ export component MainWindow inherits Window {
         y: 16px;
         width: 220px; height: 32px; border-radius: 16px;
         background: Theme.warn;
-        Text { width: 100%; height: 100%; text: "¡Estás silenciado!"; color: #1E130A; font-size: 11.5px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
+        Text { width: 100%; height: 100%; text: Lang.es ? "¡Estás silenciado!" : "You are muted!"; color: #1E130A; font-size: 11.5px; font-weight: 800; horizontal-alignment: center; vertical-alignment: center; }
     }
 
     // ---- toasts apilados sobre el dock del raíl ----
@@ -2231,18 +2247,18 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.live;
             VerticalLayout {
                 padding: 26px; spacing: 12px; alignment: center;
-                Text { text: "LLAMADA ENTRANTE"; color: Theme.live; font-size: 10px; font-weight: 800; horizontal-alignment: center; }
+                Text { text: Lang.es ? "LLAMADA ENTRANTE" : "INCOMING CALL"; color: Theme.live; font-size: 10px; font-weight: 800; horizontal-alignment: center; }
                 HorizontalLayout {
                     alignment: center;
                     Avatar { letter: root.incoming-initial; sz: 68px; speaking: true; quality: 0; }
                 }
                 Text { text: root.incoming-name; color: Theme.text; font-size: 22px; font-weight: 800; horizontal-alignment: center; overflow: TextOverflow.elide; }
-                Text { text: (root.incoming-count == 1 ? "1 persona" : root.incoming-count + " personas") + " · cifrado E2E"; color: Theme.muted; font-size: 11.5px; horizontal-alignment: center; }
+                Text { text: (root.incoming-count == 1 ? (Lang.es ? "1 persona" : "1 peer") : root.incoming-count + (Lang.es ? " personas" : " peers")) + (Lang.es ? " · cifrado E2E" : " · E2E encrypted"); color: Theme.muted; font-size: 11.5px; horizontal-alignment: center; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 10px;
-                    Btn { text: "Rechazar"; danger: true; horizontal-stretch: 1; clicked => { root.reject(); } }
-                    Btn { text: "Aceptar"; primary: true; horizontal-stretch: 1; clicked => { root.accept(); } }
+                    Btn { text: Lang.es ? "Rechazar" : "Decline"; danger: true; horizontal-stretch: 1; clicked => { root.reject(); } }
+                    Btn { text: Lang.es ? "Aceptar" : "Accept"; primary: true; horizontal-stretch: 1; clicked => { root.accept(); } }
                 }
             }
         }
@@ -2260,13 +2276,13 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 24px; spacing: 12px;
-                Text { text: "¿Colgar la llamada?"; color: Theme.text; font-size: 16.5px; font-weight: 800; }
-                if root.show-tooltips: Text { text: "Se enviará una despedida limpia a los " + root.n-parts + " participantes."; color: Theme.muted; font-size: 11.5px; wrap: word-wrap; }
+                Text { text: Lang.es ? "¿Colgar la llamada?" : "Leave the call?"; color: Theme.text; font-size: 16.5px; font-weight: 800; }
+                if root.show-tooltips: Text { text: Lang.es ? ("Se enviará una despedida limpia a los " + root.n-parts + " participantes.") : ("A clean disconnect notice will be sent to " + root.n-parts + " peers."); color: Theme.muted; font-size: 11.5px; wrap: word-wrap; }
                 Rectangle { vertical-stretch: 1; }
                 HorizontalLayout {
                     spacing: 10px;
-                    Btn { text: "Seguir"; ghost: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; } }
-                    Btn { text: "Colgar"; danger: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; root.hangup(); } }
+                    Btn { text: Lang.es ? "Seguir" : "Stay"; ghost: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; } }
+                    Btn { text: Lang.es ? "Colgar" : "Leave"; danger: true; horizontal-stretch: 1; clicked => { root.confirm-leave-open = false; root.hangup(); } }
                 }
             }
         }
@@ -2284,15 +2300,15 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 24px; spacing: 12px;
-                Text { text: "Renombrar amigo"; color: Theme.text; font-size: 16px; font-weight: 800; }
+                Text { text: Lang.es ? "Renombrar amigo" : "Rename friend"; color: Theme.text; font-size: 16px; font-weight: 800; }
                 Field {
-                    placeholder: "Nuevo nombre"; text <=> root.rename-new;
+                    placeholder: Lang.es ? "Nuevo nombre" : "New name"; text <=> root.rename-new;
                     accepted(t) => { root.rename-friend(root.rename-old, t); root.rename-open = false; }
                 }
                 HorizontalLayout {
                     spacing: 10px; alignment: end;
-                    Btn { text: "Cancelar"; ghost: true; clicked => { root.rename-open = false; } }
-                    Btn { text: "Guardar"; primary: true; clicked => { root.rename-friend(root.rename-old, root.rename-new); root.rename-open = false; } }
+                    Btn { text: Lang.es ? "Cancelar" : "Cancel"; ghost: true; clicked => { root.rename-open = false; } }
+                    Btn { text: Lang.es ? "Guardar" : "Save"; primary: true; clicked => { root.rename-friend(root.rename-old, root.rename-new); root.rename-open = false; } }
                 }
             }
         }
@@ -2310,9 +2326,9 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 24px; spacing: 11px;
-                Text { text: "Editar grupo"; color: Theme.text; font-size: 16px; font-weight: 800; }
-                Field { placeholder: "Nombre del grupo"; text <=> root.edit-group-name; }
-                Text { text: "Miembros (" + root.group-members.length + ")"; color: Theme.dim; font-size: 11px; font-weight: 600; }
+                Text { text: Lang.es ? "Editar grupo" : "Edit group"; color: Theme.text; font-size: 16px; font-weight: 800; }
+                Field { placeholder: Lang.es ? "Nombre del grupo" : "Group name"; text <=> root.edit-group-name; }
+                Text { text: (Lang.es ? "Miembros (" : "Members (") + root.group-members.length + ")"; color: Theme.dim; font-size: 11px; font-weight: 600; }
                 ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -2332,26 +2348,26 @@ export component MainWindow inherits Window {
                 }
                 Select {
                     options: root.edit-group-options;
-                    current: "Añadir miembro…";
+                    current: Lang.es ? "Añadir miembro…" : "Add member…";
                     picked(n) => { if (n != "(sin más amigos)") { root.edit-group-add(n); } }
                 }
                 HorizontalLayout {
                     spacing: 10px; alignment: end;
-                    Btn { text: "Cancelar"; ghost: true; clicked => { root.edit-group-open = false; } }
-                    Btn { text: "Guardar"; primary: true; clicked => { root.save-group(); } }
+                    Btn { text: Lang.es ? "Cancelar" : "Cancel"; ghost: true; clicked => { root.edit-group-open = false; } }
+                    Btn { text: Lang.es ? "Guardar" : "Save"; primary: true; clicked => { root.save-group(); } }
                 }
             }
         }
     }
 
-    // ---- guía de primera vez ----
+    // ---- first-run wizard (4 steps: language → name → mic → code) ----
     if root.wizard-open: Rectangle {
         width: 100%; height: 100%;
         background: #000000E6;
         TouchArea {}
         Rectangle {
-            width: 446px; height: 356px;
-            x: (parent.width - 446px) / 2; y: (parent.height - 356px) / 2;
+            width: 452px; height: 364px;
+            x: (parent.width - 452px) / 2; y: (parent.height - 364px) / 2;
             border-radius: 20px; background: Theme.panel;
             border-width: 1px; border-color: Theme.accent-edge;
             VerticalLayout {
@@ -2363,7 +2379,7 @@ export component MainWindow inherits Window {
                     Rectangle { horizontal-stretch: 1; }
                     HorizontalLayout {
                         spacing: 6px; alignment: center;
-                        for k in 3: Rectangle {
+                        for k in 4: Rectangle {
                             width: root.wizard-step == k ? 18px : 8px;
                             height: 8px; border-radius: 4px;
                             background: root.wizard-step == k ? Theme.accent : Theme.line-2;
@@ -2372,42 +2388,70 @@ export component MainWindow inherits Window {
                 }
 
                 if root.wizard-step == 0: VerticalLayout {
-                    spacing: 10px; vertical-stretch: 1;
-                    Text { text: "¿Cómo te llamas?"; color: Theme.text; font-size: 21px; font-weight: 800; }
-                    Text { text: "Es el nombre que verán tus amigos al llamarles. Sin cuenta ni registro."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                    Field { placeholder: "Tu nombre (p. ej. Alejandro)…"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); root.wizard-step = 1; } }
+                    spacing: 12px; vertical-stretch: 1;
+                    Text { text: Lang.es ? "Bienvenido · Elige tu idioma" : "Welcome · Choose your language"; color: Theme.text; font-size: 20px; font-weight: 800; }
+                    Text { text: Lang.es ? "WalkieRust viene en inglés por defecto. Puedes mantener el inglés o cambiar a español ahora (y cambiarlo cuando quieras en Ajustes)." : "WalkieRust starts in English by default. Keep English or switch to Spanish now (you can change it anytime in Settings)."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Btn {
+                            text: "Keep English";
+                            horizontal-stretch: 1;
+                            primary: !Lang.es;
+                            active: !Lang.es;
+                            clicked => { root.set-lang("en"); }
+                        }
+                        Btn {
+                            text: "Cambiar a español";
+                            horizontal-stretch: 1;
+                            primary: Lang.es;
+                            active: Lang.es;
+                            clicked => { root.set-lang("es"); }
+                        }
+                    }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 10px; alignment: end;
-                        Btn { text: "Omitir"; ghost: true; clicked => { root.wizard-skip(); } }
-                        Btn { text: "Continuar"; primary: true; enabled: root.my-name != ""; clicked => { root.set-my-name(root.my-name); root.wizard-step = 1; } }
+                        Btn { text: Lang.es ? "Omitir" : "Skip"; ghost: true; clicked => { root.wizard-skip(); } }
+                        Btn { text: Lang.es ? "Continuar" : "Continue"; primary: true; clicked => { root.wizard-step = 1; } }
                     }
                 }
                 if root.wizard-step == 1: VerticalLayout {
                     spacing: 10px; vertical-stretch: 1;
-                    Text { text: "Elige tu micrófono"; color: Theme.text; font-size: 21px; font-weight: 800; }
-                    Text { text: "Puedes probarlo ahora mismo o cambiarlo en mitad de una llamada."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-                    Select { options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
-                    MeterH { level: root.mic-level * 4; }
-                    Btn { small: true; text: root.mic-test ? "Detener prueba" : "Probar mi micro"; active: root.mic-test; clicked => { root.toggle-mic-test(); } }
-                    if root.mic-test: Text { text: root.mic-test-hint; color: Theme.accent; font-size: 11px; wrap: word-wrap; }
+                    Text { text: Lang.es ? "¿Cómo te llamas?" : "What's your name?"; color: Theme.text; font-size: 21px; font-weight: 800; }
+                    Text { text: Lang.es ? "Es el nombre que verán tus amigos al llamarles. Sin cuenta ni registro." : "This is the name your friends see when calling. No account or sign-up."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    Field { placeholder: Lang.es ? "Tu nombre (p. ej. Alejandro)…" : "Your name (e.g. Alex)…"; text <=> root.my-name; accepted(n) => { root.set-my-name(n); root.wizard-step = 2; } }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 10px; alignment: end;
-                        Btn { text: "Atrás"; ghost: true; clicked => { root.wizard-step = 0; } }
-                        Btn { text: "Continuar"; primary: true; clicked => { root.wizard-step = 2; } }
+                        Btn { text: Lang.es ? "Atrás" : "Back"; ghost: true; clicked => { root.wizard-step = 0; } }
+                        Btn { text: Lang.es ? "Continuar" : "Continue"; primary: true; enabled: root.my-name != ""; clicked => { root.set-my-name(root.my-name); root.wizard-step = 2; } }
                     }
                 }
                 if root.wizard-step == 2: VerticalLayout {
                     spacing: 10px; vertical-stretch: 1;
-                    Text { text: "Este es tu código"; color: Theme.text; font-size: 21px; font-weight: 800; }
-                    Text { text: "Pásaselo a tus amigos para que te añadan, o crea una sala con enlace walkie://."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    Text { text: Lang.es ? "Elige tu micrófono" : "Choose your microphone"; color: Theme.text; font-size: 21px; font-weight: 800; }
+                    Text { text: Lang.es ? "Puedes probarlo ahora mismo o cambiarlo en mitad de una llamada." : "Test it right here or switch anytime during a call."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+                    Select { options: root.devices-in; current: root.in-name; picked(n) => { root.set-input(n); } }
+                    MeterH { level: root.mic-level * 4; }
+                    Btn { small: true; text: root.mic-test ? (Lang.es ? "Detener prueba" : "Stop test") : (Lang.es ? "Probar mi micro" : "Test mic"); active: root.mic-test; clicked => { root.toggle-mic-test(); } }
+                    if root.mic-test: Text { text: root.mic-test-hint; color: Theme.accent; font-size: 11px; wrap: word-wrap; }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 10px; alignment: end;
+                        Btn { text: Lang.es ? "Atrás" : "Back"; ghost: true; clicked => { root.wizard-step = 1; } }
+                        Btn { text: Lang.es ? "Continuar" : "Continue"; primary: true; clicked => { root.wizard-step = 3; } }
+                    }
+                }
+                if root.wizard-step == 3: VerticalLayout {
+                    spacing: 10px; vertical-stretch: 1;
+                    Text { text: Lang.es ? "Este es tu código" : "This is your friend code"; color: Theme.text; font-size: 21px; font-weight: 800; }
+                    Text { text: Lang.es ? "Pásaselo a tus amigos para que te añadan, o crea una sala con enlace walkie://." : "Share it so friends can add you, or create an instant room with a walkie:// link."; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
                     Disp { text: root.my-code; clicked => { root.copy-text(root.my-code); } }
                     Rectangle { vertical-stretch: 1; }
                     HorizontalLayout {
                         spacing: 10px; alignment: end;
-                        Btn { text: "Atrás"; ghost: true; clicked => { root.wizard-step = 1; } }
-                        Btn { text: "¡Listo!"; primary: true; clicked => { root.wizard-finish(); } }
+                        Btn { text: Lang.es ? "Atrás" : "Back"; ghost: true; clicked => { root.wizard-step = 2; } }
+                        Btn { text: Lang.es ? "¡Listo!" : "All set!"; primary: true; clicked => { root.wizard-finish(); } }
                     }
                 }
             }
@@ -2426,9 +2470,9 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 24px; spacing: 11px;
-                Text { text: "Compartir pantalla"; color: Theme.text; font-size: 17px; font-weight: 800; }
-                if root.show-tooltips: Text { text: "Nada se captura hasta pulsar Compartir. Al parar, se libera todo."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
-                Text { text: "FUENTE"; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
+                Text { text: Lang.es ? "Compartir pantalla" : "Share screen"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                if root.show-tooltips: Text { text: Lang.es ? "Nada se captura hasta pulsar Compartir. Al parar, se libera todo." : "Nothing is captured until you click Share. Everything frees on stop."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: Lang.es ? "FUENTE" : "SOURCE"; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
                 scr := ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
@@ -2449,7 +2493,7 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
-                Text { text: "RESOLUCIÓN MÁX."; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
+                Text { text: Lang.es ? "RESOLUCIÓN MÁX." : "MAX RESOLUTION"; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
                 Seg { opts: ["480p", "720p", "1080p", "1440p", "4K"]; val: root.share-res; picked(i) => { root.share-res = i; } }
                 HorizontalLayout {
                     spacing: 10px;
@@ -2460,21 +2504,21 @@ export component MainWindow inherits Window {
                     }
                     VerticalLayout {
                         spacing: 5px; horizontal-stretch: 1;
-                        Text { text: "CALIDAD"; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
-                        Seg { opts: ["Baja", "Media", "Alta"]; val: root.share-quality; picked(i) => { root.share-quality = i; } }
+                        Text { text: Lang.es ? "CALIDAD" : "QUALITY"; color: Theme.muted; font-size: 9.5px; font-weight: 800; }
+                        Seg { opts: Lang.es ? ["Baja", "Media", "Alta"] : ["Low", "Medium", "High"]; val: root.share-quality; picked(i) => { root.share-quality = i; } }
                     }
                 }
                 ToggleRow {
-                    title: "Excluir la ventana de WalkieRust";
-                    subtitle: "Oculta los controles de la llamada en la transmisión.";
+                    title: Lang.es ? "Excluir la ventana de WalkieRust" : "Exclude WalkieRust window";
+                    subtitle: Lang.es ? "Oculta los controles de la llamada en la transmisión." : "Hides call controls from the stream.";
                     checked: root.share-exclude;
                     toggled => { root.share-exclude = !root.share-exclude; root.set-share-exclude(root.share-exclude); }
                 }
                 HorizontalLayout {
                     spacing: 10px;
-                    Btn { text: "Cancelar"; ghost: true; horizontal-stretch: 1; clicked => { root.share-dialog-open = false; } }
+                    Btn { text: Lang.es ? "Cancelar" : "Cancel"; ghost: true; horizontal-stretch: 1; clicked => { root.share-dialog-open = false; } }
                     Btn {
-                        text: "Compartir"; primary: true; horizontal-stretch: 1;
+                        text: Lang.es ? "Compartir" : "Share"; primary: true; horizontal-stretch: 1;
                         enabled: root.share-list.length > 0;
                         clicked => {
                             root.share-dialog-open = false;
@@ -2500,8 +2544,8 @@ export component MainWindow inherits Window {
             border-width: 1px; border-color: Theme.line-2;
             VerticalLayout {
                 padding: 24px; spacing: 11px;
-                Text { text: "Cámara"; color: Theme.text; font-size: 17px; font-weight: 800; }
-                if root.show-tooltips: Text { text: "Nunca se enciende sola: solo al pulsar Transmitir."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+                Text { text: Lang.es ? "Cámara" : "Camera"; color: Theme.text; font-size: 17px; font-weight: 800; }
+                if root.show-tooltips: Text { text: Lang.es ? "Nunca se enciende sola: solo al pulsar Transmitir." : "Never turns on automatically — only when you click Stream."; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
                 if root.cam-list.length == 0: VerticalLayout {
                     spacing: 10px; vertical-stretch: 1;
                     Rectangle {
@@ -2510,14 +2554,14 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             padding: 16px;
                             Text {
-                                text: "No se detectó ninguna cámara compatible. Comprueba que esté conectada, que no la use otra app y los permisos de Cámara en Windows.";
+                                text: Lang.es ? "No se detectó ninguna cámara compatible. Comprueba que esté conectada, que no la use otra app y los permisos de Cámara en Windows." : "No compatible camera found. Check that it's plugged in, not used by another app, and allowed in Windows Privacy settings.";
                                 color: Theme.dim; font-size: 11.5px; wrap: word-wrap;
                             }
                         }
                     }
                     HorizontalLayout {
                         alignment: center;
-                        Btn { small: true; text: "Volver a buscar cámaras"; clicked => { root.refresh-share-list(); } }
+                        Btn { small: true; text: Lang.es ? "Volver a buscar cámaras" : "Refresh cameras"; clicked => { root.refresh-share-list(); } }
                     }
                     Rectangle { vertical-stretch: 1; }
                 }
@@ -2537,15 +2581,15 @@ export component MainWindow inherits Window {
                                     Text { text: c.name; color: Theme.text; font-size: 12.5px; font-weight: 700; overflow: TextOverflow.elide; }
                                     Text { text: c.caps; color: Theme.muted; font-size: 10px; overflow: TextOverflow.elide; }
                                 }
-                                VC { Btn { small: true; text: "Transmitir"; primary: true; clicked => { root.share-camera(c.id); root.cam-dialog-open = false; } } }
+                                VC { Btn { small: true; text: Lang.es ? "Transmitir" : "Stream"; primary: true; clicked => { root.share-camera(c.id); root.cam-dialog-open = false; } } }
                             }
                         }
                     }
                 }
                 HorizontalLayout {
                     spacing: 10px;
-                    Btn { text: "Cerrar"; ghost: true; horizontal-stretch: 1; clicked => { root.cam-dialog-open = false; } }
-                    if root.share-camera-on: Btn { text: "Parar cámara"; danger: true; horizontal-stretch: 1; clicked => { root.stop-share-camera(); root.cam-dialog-open = false; } }
+                    Btn { text: Lang.es ? "Cerrar" : "Close"; ghost: true; horizontal-stretch: 1; clicked => { root.cam-dialog-open = false; } }
+                    if root.share-camera-on: Btn { text: Lang.es ? "Parar cámara" : "Stop camera"; danger: true; horizontal-stretch: 1; clicked => { root.stop-share-camera(); root.cam-dialog-open = false; } }
                 }
             }
         }
@@ -2582,8 +2626,8 @@ export component MainWindow inherits Window {
                     padding-left: 18px; padding-right: 16px; spacing: 10px;
                     VC { width: 8px; Led { d: 8px; width: 8px; height: 8px; c-on: Theme.bad; lit: true; } }
                     Text { text: root.video-tiles[fi].label; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-                    Text { text: "Doble clic o Esc para salir"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
-                    VC { Btn { small: true; text: "Salir de pantalla completa"; primary: true; clicked => { root.video-fullscreen = false; root.set-fullscreen(false); } } }
+                    Text { text: Lang.es ? "Doble clic o Esc para salir" : "Double-click or Esc to exit"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    VC { Btn { small: true; text: Lang.es ? "Salir de pantalla completa" : "Exit fullscreen"; primary: true; clicked => { root.video-fullscreen = false; root.set-fullscreen(false); } } }
                 }
             }
         }
@@ -2604,7 +2648,7 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: 10px;
                     Text { text: root.preview-name; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-                    VC { Btn { small: true; text: "Cerrar"; ghost: true; clicked => { root.preview-open = false; } } }
+                    VC { Btn { small: true; text: Lang.es ? "Cerrar" : "Close"; ghost: true; clicked => { root.preview-open = false; } } }
                 }
                 Rectangle {
                     vertical-stretch: 1;
@@ -2642,9 +2686,9 @@ export component MainWindow inherits Window {
         border-radius: 12px;
         HorizontalLayout {
             padding: 10px; padding-left: 14px; spacing: 8px;
-            Text { text: "Actualización " + root.update-version + " lista"; color: Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
-            VC { Btn { small: true; text: "Actualizar"; primary: true; clicked => { root.apply-update(); } } }
-            VC { Btn { small: true; text: "Luego"; ghost: true; clicked => { root.update-version = ""; } } }
+            Text { text: (Lang.es ? "Actualización " : "Update ") + root.update-version + (Lang.es ? " lista" : " ready"); color: Theme.text; font-size: 12.5px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; overflow: TextOverflow.elide; }
+            VC { Btn { small: true; text: Lang.es ? "Actualizar" : "Update"; primary: true; clicked => { root.apply-update(); } } }
+            VC { Btn { small: true; text: Lang.es ? "Luego" : "Later"; ghost: true; clicked => { root.update-version = ""; } } }
         }
     }
 
@@ -2663,10 +2707,10 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     alignment: center; spacing: 9px;
                     VC { width: 10px; Led { d: 10px; width: 10px; height: 10px; c-on: Theme.accent; lit: true; } }
-                    Text { text: "Actualizando WalkieRust…"; color: Theme.text; font-size: 16.5px; font-weight: 800; }
+                    Text { text: Lang.es ? "Actualizando WalkieRust…" : "Updating WalkieRust…"; color: Theme.text; font-size: 16.5px; font-weight: 800; }
                 }
                 Text {
-                    text: root.update-status != "" ? root.update-status : "Instalando la nueva versión y reiniciando. No cierres la app.";
+                    text: root.update-status != "" ? root.update-status : (Lang.es ? "Instalando la nueva versión y reiniciando. No cierres la app." : "Installing the new version and restarting. Please don't close the app.");
                     color: Theme.dim; font-size: 12px; horizontal-alignment: center; wrap: word-wrap;
                 }
             }

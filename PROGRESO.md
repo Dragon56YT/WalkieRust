@@ -1,6 +1,6 @@
 # WalkieRust · Estado del proyecto
 
-> **Versión actual:** `0.12.6-beta1` (Beta)  
+> **Versión actual:** `0.12.7` (lista para repo público)  
 > Este documento es solo para ti: rápido, claro y sin tecnicismos.  
 > El detalle técnico para las IAs está en [`PLAN.md`](PLAN.md).
 
@@ -18,12 +18,12 @@
 | **Pulido visual (rediseño UI)** | Nueva interfaz modular, limpia, sin desbordes ni exceso de botones | ✅ Hecho *(falta revisar capturas en `qa`)* |
 | **QA automatizado** | Pruebas automáticas + capturas en GitHub Actions | ✅ Listo *(falta lanzar la primera pasada)* |
 | **Rendimiento extremo** | RAM, CPU y fluidez en llamadas, vídeo y reposo | ✅ Primera pasada hecha *(falta medir en `qa` y con 2 PCs)* |
-| **Idioma inglés y publicación** | Traducir al inglés, limpiar el repo y hacerlo público | ⏳ Pendiente |
+| **Idioma inglés y publicación** | App bilingüe (EN por defecto / ES en guía y ajustes), docs GitHub en inglés, `0.12.7` | ✅ Hecho *(lista para publicar)* |
 | **Versión 1.0** | Todo probado en uso real y estable | ⏳ Meta final |
 
 ---
 
-## Qué funciona hoy en `0.12.6-beta1`
+## Qué funciona hoy en `0.12.7`
 
 ### Lo principal (voz y llamadas)
 - Llamadas directas entre PCs sin servidores propios, cifradas de extremo a extremo.
@@ -85,7 +85,8 @@
 ---
 
 ## Últimas versiones (resumen rápido)
-- **`0.12.6-beta1` (actual):** arreglos del reporte de pruebas (vídeo, cámara, pantalla completa, archivos hasta 1 GB con aceptar/guardar, auriculares, eco de escritorio, actualización visible), segunda tanda de corrección de fallos, sistema de QA automatizado y **rediseño completo de la interfaz**.
+- **`0.12.7` (actual):** app **bilingüe** (**inglés por defecto**, cambio a **español** en el paso 1 de la guía inicial o en **Ajustes**), documentación pública completa de GitHub en inglés (`README`, `CONTRIBUTING`, `SECURITY`, `CHANGELOG`, `LICENSE`, plantillas de Issues/PRs) y `.gitignore` limpio.
+- **`0.12.6-beta1`:** arreglos del reporte de pruebas (vídeo, cámara, pantalla completa, archivos hasta 1 GB con aceptar/guardar, auriculares, eco de escritorio, actualización visible), segunda tanda de fallos, QA automatizado, **rediseño visual CABINA v2**, optimización fuerte de RAM/CPU y ajuste de latencia/calidad (10 ms, Opus 64 kbps, vídeo hasta 12 Mbps).
 - **`0.12.2–0.12.5`:** vídeo H.264 por Media Foundation, mejoras de estabilidad y pruebas reales.
 - **`0.12.0–0.12.1`:** soporte de cámara en Windows y control de capturas desconectadas.
 - **`0.11.0`:** pantalla, cámara, audio del escritorio, sidetone y Modo Debug.

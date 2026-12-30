@@ -1,1 +1,11 @@
 /target
+/dist
+*.exe
+*.exe.sig
+*.log
+*.bak
+*.corrupto-*
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

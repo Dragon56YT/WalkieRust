@@ -18,8 +18,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
-    CamRow, ChatRow, DebugWin, DiagEventRow, DiagPeerRow, FriendRow, GroupRow, MainWindow, MemRow,
-    NoteRow, OfferRow, PartRow, RecentRow, ReqRow, ShareRow, VideoTile, XferRow,
+    CamRow, ChatRow, DebugWin, DiagEventRow, DiagPeerRow, FriendRow, GroupRow, Lang, MainWindow,
+    MemRow, NoteRow, OfferRow, PartRow, RecentRow, ReqRow, ShareRow, VideoTile, XferRow,
 };
 
 /// marcas de tiempo de los avisos, alineadas con las filas del modelo
@@ -60,6 +60,9 @@ pub fn run(
         ui.set_mic_mode(s.settings.mic_mode as i32);
         ui.set_sounds(s.settings.sounds);
         ui.set_my_name(s.settings.my_name.clone().into());
+        let is_es = s.settings.lang.eq_ignore_ascii_case("es");
+        ui.set_lang_es(is_es);
+        ui.global::<Lang>().set_es(is_es);
         ui.set_aec_enabled(s.settings.aec);
         ui.set_ns_level(s.settings.ns_level as i32);
         ui.set_ns_mix(s.settings.ns_mix);
@@ -906,6 +909,16 @@ pub fn run(
     let tx = actions.clone();
     ui.on_restart_wizard(move || {
         let _ = tx.send(Action::RestartWizard);
+    });
+    let tx = actions.clone();
+    let weak_lang = ui.as_weak();
+    ui.on_set_lang(move |code| {
+        let is_es = code.eq_ignore_ascii_case("es");
+        if let Some(u) = weak_lang.upgrade() {
+            u.set_lang_es(is_es);
+            u.global::<Lang>().set_es(is_es);
+        }
+        let _ = tx.send(Action::SetLang(if is_es { "es" } else { "en" }.into()));
     });
     // buscar en Ajustes (Beta 6 QoL): filtra secciones enteras por palabras clave
     let weak_search = ui.as_weak();

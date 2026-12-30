@@ -103,6 +103,7 @@ pub enum Action {
     SetOverlayCfg(u8, u8, u8, u8, bool, bool, bool), // overlay: esquina, alpha, escala, monitor, ping, nombres, auto-ocultar
     FinishWizard,                                    // guía de primera vez: marcar vista
     RestartWizard,                                   // repetir la guía de primera vez
+    SetLang(String),                                 // UI language: "en" (default) or "es"
     // Beta 0.11 · Modo Debug (laboratorio técnico: Ajustes → Avanzado → Diagnóstico)
     SetDebugMode(bool),    // activar/desactivar el Modo Debug (coste 0 apagado)
     SetDebugSummary(bool), // mostrar el resumen de calidad al colgar

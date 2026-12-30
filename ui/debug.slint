@@ -2,7 +2,7 @@
 // Solo existe en memoria mientras el Modo Debug está activo y abierto.
 
 import { ScrollView } from "std-widgets.slint";
-import { Theme, DiagPeerRow, DiagEventRow } from "theme.slint";
+import { Theme, Lang, DiagPeerRow, DiagEventRow } from "theme.slint";
 import { VC, Led, Chip, Btn, IconBtn, MeterH, SecHead } from "components.slint";
 
 component SparkChart inherits Rectangle {
@@ -88,7 +88,7 @@ component DiagEventLine inherits Rectangle {
 }
 
 export component DebugWin inherits Window {
-    title: "WalkieRust · Modo Debug";
+    title: Lang.es ? "WalkieRust · Modo Debug" : "WalkieRust · Debug Mode";
     preferred-width: 902px;
     preferred-height: 672px;
     min-width: 680px;
@@ -142,7 +142,7 @@ export component DebugWin inherits Window {
                 padding-right: 10px;
                 spacing: 10px;
                 VC { width: 12px; Led { d: 8px; width: 12px; height: 12px; c-on: Theme.accent; halo: true; lit: true; } }
-                Text { text: "Modo Debug"; color: Theme.text; font-size: 14px; font-weight: 800; vertical-alignment: center; }
+                Text { text: Lang.es ? "Modo Debug" : "Debug Mode"; color: Theme.text; font-size: 14px; font-weight: 800; vertical-alignment: center; }
                 VC { Chip { text: "v" + root.ver; } }
                 Rectangle { horizontal-stretch: 1; }
                 Text { text: root.os-txt; color: Theme.muted; font-size: 10.5px; vertical-alignment: center; }
@@ -166,22 +166,22 @@ export component DebugWin inherits Window {
                     spacing: 8px;
 
                     SecHead { label: "General"; }
-                    DiagKV { k: "CPU del proceso"; v: root.cpu-txt; }
+                    DiagKV { k: Lang.es ? "CPU del proceso" : "Process CPU"; v: root.cpu-txt; }
                     SparkChart { cmds: root.cpu-chart; }
-                    DiagKV { k: "RAM working set"; v: root.ram-txt; }
+                    DiagKV { k: Lang.es ? "RAM working set" : "Working set RAM"; v: root.ram-txt; }
                     SparkChart { cmds: root.ram-chart; line: Theme.live; }
-                    DiagKV { k: "Privada / hilos"; v: root.priv-threads-txt; }
-                    DiagKV { k: "Refresco UI"; v: root.ui-refresh-txt; }
-                    DiagKV { k: "Asignaciones"; v: root.alloc-txt; }
+                    DiagKV { k: Lang.es ? "Privada / hilos" : "Private / threads"; v: root.priv-threads-txt; }
+                    DiagKV { k: Lang.es ? "Refresco UI" : "UI refresh"; v: root.ui-refresh-txt; }
+                    DiagKV { k: Lang.es ? "Asignaciones" : "Allocations"; v: root.alloc-txt; }
 
-                    SecHead { label: "Vídeo y cámara"; }
+                    SecHead { label: Lang.es ? "Vídeo y cámara" : "Video & camera"; }
                     Rectangle {
                         height: 36px; border-radius: 8px;
                         background: Theme.panel-2; border-width: 1px; border-color: Theme.line;
                         Text { x: 10px; width: parent.width - 20px; height: 100%; text: root.video-txt; color: Theme.muted; font-size: 10px; wrap: word-wrap; vertical-alignment: center; }
                     }
 
-                    SecHead { label: "Resumen última llamada"; }
+                    SecHead { label: Lang.es ? "Resumen última llamada" : "Last call summary"; }
                     Rectangle {
                         height: 98px; border-radius: 8px;
                         background: Theme.inset; border-width: 1px; border-color: Theme.line;
@@ -194,13 +194,13 @@ export component DebugWin inherits Window {
                         }
                     }
 
-                    SecHead { label: "Eventos recientes"; }
+                    SecHead { label: Lang.es ? "Eventos recientes" : "Recent events"; }
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
                             width: parent.width - 6px;
                             spacing: 3px;
-                            if root.events.length == 0: Text { text: "Sin eventos todavía."; color: Theme.muted; font-size: 10px; }
+                            if root.events.length == 0: Text { text: Lang.es ? "Sin eventos todavía." : "No events yet."; color: Theme.muted; font-size: 10px; }
                             for e in root.events: DiagEventLine { e-time: e.time; e-text: e.text; }
                         }
                     }
@@ -218,12 +218,12 @@ export component DebugWin inherits Window {
                     padding: 14px;
                     spacing: 9px;
 
-                    SecHead { label: "Red · por participante"; }
+                    SecHead { label: Lang.es ? "Red · por participante" : "Network · per peer"; }
                     DiagKV { k: "Global"; v: root.net-global-txt; }
-                    DiagKV { k: "Reconexiones"; v: root.recon-txt; }
-                    Text { text: "RTT mínimo de la llamada (últimos 5 min)"; color: Theme.muted; font-size: 9.5px; }
+                    DiagKV { k: Lang.es ? "Reconexiones" : "Reconnects"; v: root.recon-txt; }
+                    Text { text: Lang.es ? "RTT mínimo de la llamada (últimos 5 min)" : "Minimum call RTT (last 5 min)"; color: Theme.muted; font-size: 9.5px; }
                     SparkChart { cmds: root.rtt-chart; }
-                    if root.peers.length == 0: Text { text: "Sin participantes ahora."; color: Theme.muted; font-size: 10px; }
+                    if root.peers.length == 0: Text { text: Lang.es ? "Sin participantes ahora." : "No participants right now."; color: Theme.muted; font-size: 10px; }
                     ScrollView {
                         vertical-stretch: 1;
                         VerticalLayout {
@@ -237,17 +237,17 @@ export component DebugWin inherits Window {
                     }
 
                     SecHead { label: "Audio"; }
-                    DiagKV { k: "Entrada / salida"; v: root.in-out-txt; }
+                    DiagKV { k: Lang.es ? "Entrada / salida" : "Input / output"; v: root.in-out-txt; }
                     HorizontalLayout {
                         spacing: 10px;
-                        Text { text: "Nivel micro"; color: Theme.muted; font-size: 10.5px; width: 112px; vertical-alignment: center; }
+                        Text { text: Lang.es ? "Nivel micro" : "Mic level"; color: Theme.muted; font-size: 10.5px; width: 112px; vertical-alignment: center; }
                         MeterH { level: root.mic-level * 4; horizontal-stretch: 1; }
                         Text { text: root.peak-txt; color: Theme.text; font-size: 10.5px; vertical-alignment: center; }
                     }
-                    DiagKV { k: "Tramas"; v: root.tx-rx-txt; }
-                    DiagKV { k: "Saltos"; v: root.under-txt; }
+                    DiagKV { k: Lang.es ? "Tramas" : "Frames"; v: root.tx-rx-txt; }
+                    DiagKV { k: Lang.es ? "Saltos" : "Drops / underruns"; v: root.under-txt; }
                     DiagKV { k: "Opus"; v: root.opus-txt; }
-                    DiagKV { k: "DSP sonora"; v: root.dsp-txt; }
+                    DiagKV { k: Lang.es ? "DSP sonora" : "Sonora DSP"; v: root.dsp-txt; }
                     DiagKV { k: "Jitter buffer"; v: root.jbuf-txt; }
                     DiagKV { k: "Sidetone"; v: root.side-txt; }
                 }
@@ -258,10 +258,10 @@ export component DebugWin inherits Window {
         HorizontalLayout {
             height: 36px;
             spacing: 8px;
-            Btn { small: true; text: "Exportar informe debug"; primary: true; clicked => { root.export-requested(); } }
-            Btn { small: true; text: "Reiniciar estadísticas"; ghost: true; clicked => { root.reset-requested(); } }
+            Btn { small: true; text: Lang.es ? "Exportar informe debug" : "Export debug report"; primary: true; clicked => { root.export-requested(); } }
+            Btn { small: true; text: Lang.es ? "Reiniciar estadísticas" : "Reset stats"; ghost: true; clicked => { root.reset-requested(); } }
             Rectangle { horizontal-stretch: 1; }
-            Text { text: "El informe no incluye conversaciones, claves ni secretos."; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
+            Text { text: Lang.es ? "El informe no incluye conversaciones, claves ni secretos." : "Reports never include messages, keys, or secrets."; color: Theme.muted; font-size: 10px; vertical-alignment: center; }
         }
     }
 }
